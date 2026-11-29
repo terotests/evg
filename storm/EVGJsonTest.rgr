@@ -158,6 +158,7 @@ class EVGJsonTest {
         this.testPolygonBuiltByHand()
         this.testGradient()
         this.testElementGradient()
+        this.testTransparentStop()
         this.testGradientAngleConventions()
         this.testGradientSpellings()
         this.testTwoStopPairReachesTheList()
@@ -376,6 +377,21 @@ class EVGJsonTest {
         def j5:string (this.listOf(pair))
         this.has("gradient-from/to needs no interpretation" j5 "\"c2\":[200,210,220,1.00]")
         this.has("and carries its own direction" j5 "\"gd\":1")
+    }
+
+    ; `transparent` next to a colour fades that colour out (stops blend
+    ; premultiplied): X's skeleton shimmer, `linear-gradient(90deg,
+    ; transparent, #ffffffb3, transparent)`, drew grey stripes when the
+    ; transparent end was blended in as black.
+    fn testTransparentStop:void () {
+        print "-- a transparent gradient stop"
+        def two:EVGElement (EVGJsonTest.boxWith("background" "linear-gradient(180deg, transparent, #ffffff)"))
+        def j1:string (this.listOf(two))
+        this.has("two stops: the clear end is white with no alpha" j1 "\"c\":[255,255,255,0.00]")
+        def three:EVGElement (EVGJsonTest.boxWith("background" "linear-gradient(90deg, transparent, #ffffffb3, transparent)"))
+        def j2:string (this.listOf(three))
+        this.ok("bands: no black end" (((indexOf j2 "[0,0,0,0.00],\"gd\"") < 0) && ((indexOf j2 "\"c2\":[0,0,0,0.00]") < 0)))
+        this.has("bands: the clear ends are white" j2 "[255,255,255,0.00]")
     }
 
     ; A document's `theme` turns on its `.theme-<name> .class` rules. The

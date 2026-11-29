@@ -942,6 +942,19 @@ class EVGDisplayList {
         this.addBand(x y w h len dir rev (itemAt pos (n - 1)) len last.color last.color)
     }
 
+    ; A fully transparent stop as the colour of the other end, with no
+    ; alpha. CSS blends gradient stops premultiplied (CSS Images 3, 3.5.2),
+    ; so `transparent` (black with no alpha) next to white fades the white
+    ; out; the list's two colours are blended as they are, which made X's
+    ; `linear-gradient(90deg, transparent, #fffb, transparent)` shimmer a grey
+    ; stripe.
+    sfn clearAs:EVGColor (c:EVGColor other:EVGColor) {
+        if (((c.alpha()) <= 0.0) && ((other.alpha()) > 0.0)) {
+            return (EVGColor.create(other.r other.g other.b 0.0))
+        }
+        return c
+    }
+
     fn addBand:void (x:double y:double w:double h:double len:double dir:int rev:boolean a:double b:double ca:EVGColor cb:EVGColor) {
         def p0:double a
         def p1:double b
@@ -954,8 +967,8 @@ class EVGDisplayList {
         if (p1 <= p0) {
             return
         }
-        def from:EVGColor ca
-        def to:EVGColor cb
+        def from:EVGColor (EVGDisplayList.clearAs(ca cb))
+        def to:EVGColor (EVGDisplayList.clearAs(cb ca))
         if rev {
             def t0:double (len - p1)
             p1 = (len - p0)
@@ -3619,8 +3632,8 @@ class EVGDisplayList {
         if ((ang < 45.0) || (ang >= 315.0)) {
             swap = true
         }
-        def from:EVGColor (g.getStartColor())
-        def to:EVGColor (g.getEndColor())
+        def from:EVGColor (EVGDisplayList.clearAs((g.getStartColor()) (g.getEndColor())))
+        def to:EVGColor (EVGDisplayList.clearAs((g.getEndColor()) (g.getStartColor())))
         if swap {
             def tmp:EVGColor from
             from = to
