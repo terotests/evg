@@ -38,7 +38,7 @@ const html = `<!doctype html>
   @media (max-width: 720px) { .wrap { grid-template-columns: 1fr; } }
   .stage { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 12px; }
   .stage svg { width: 100%; height: auto; display: block; }
-  .stage.structure path { stroke: #e0177d; stroke-width: 0.35; fill-opacity: 0.35; }
+  .stage.structure g:not(#structure) path { fill-opacity: 0.55; }
   .panel { background: var(--card); border: 1px solid var(--line); border-radius: 12px; padding: 14px; }
   label { display: block; margin: 0 0 12px; font-size: 13px; color: var(--muted); }
   label span { color: var(--fg); float: right; font-variant-numeric: tabular-nums; }
@@ -103,8 +103,11 @@ function apply() {
   for (const b of brows) b.put("lift", state.brows);
   if (head) head.put("rot", state.tilt);
   scene.buildAll(SCALE);
-  stage.innerHTML = scene.toSvg(false);
+  let svg = scene.toSvg(false);
+  if (structure) svg = svg.replace("</svg>", scene.structureSvg() + "</svg>");
+  stage.innerHTML = svg;
 }
+let structure = false;
 
 const sliders = [
   ["open", "Silmät auki", 0, 1, 0.01],
@@ -156,7 +159,7 @@ function blink() {
 }
 button("Räpäytä", blink);
 button("Piirrä uudelleen", () => { stage.innerHTML = scene.toSvg(true); });
-button("Rakenne", (b) => { stage.classList.toggle("structure"); b.classList.toggle("on"); });
+button("Rakenne", (b) => { structure = !structure; stage.classList.toggle("structure", structure); b.classList.toggle("on", structure); apply(); });
 let alive = null;
 button("Elävä", (b) => {
   b.classList.toggle("on");

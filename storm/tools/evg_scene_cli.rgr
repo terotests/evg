@@ -5,7 +5,7 @@
 ; ==============================================================================
 ;
 ;   evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]
-;             [--scale 4] [--rounds 6] [--reach 4]
+;             [--scale 4] [--rounds 8] [--reach 4]
 ;
 ; Writes into outdir:
 ;   <name>.scene        the fitted scene text (feed it back in to refine)
@@ -80,7 +80,7 @@ class EvgSceneCli {
         print "evg-scene — Semantic Stroke Reconstruction (fit a scene of objects)"
         print ""
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
-        print "            [--scale 4] [--rounds 6] [--reach 4]"
+        print "            [--scale 4] [--rounds 8] [--reach 4]"
     }
 
     fn run:void () {
@@ -88,7 +88,7 @@ class EvgSceneCli {
         def positional:[string]
         def name:string "scene"
         def scale:int 4
-        def rounds:int 6
+        def rounds:int 8
         def reach:double 4.0
         def i:int 0
         while (i < argCount) {

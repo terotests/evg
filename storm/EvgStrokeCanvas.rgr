@@ -51,8 +51,13 @@ class EvgStrokeCanvas {
     def outR:[double]
     def outG:[double]
     def outB:[double]
+    ; optional per-pixel error weight (w*h), used while useWeights
+    def wt:[double]
+    def useWeights:boolean false
 
     Constructor () {
+        def wv:[double]
+        wt = wv
         def a:[double]
         tr = a
         def b:[double]
@@ -464,7 +469,11 @@ class EvgStrokeCanvas {
                 def dr:double ((itemAt outR i) - (itemAt tr i))
                 def dg:double ((itemAt outG i) - (itemAt tg i))
                 def db:double ((itemAt outB i) - (itemAt tb i))
-                sum = (sum + (sqrt (((dr * dr) + (dg * dg)) + (db * db))))
+                def e:double (sqrt (((dr * dr) + (dg * dg)) + (db * db)))
+                if useWeights {
+                    e = (e * (itemAt wt i))
+                }
+                sum = (sum + e)
                 x = (x + 1)
             }
             y = (y + 1)

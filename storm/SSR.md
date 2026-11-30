@@ -35,7 +35,12 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
    parameter is nudged ±step and kept when the picture gets closer to the
    target around that object; the step halves every two rounds. A parameter
    may move at most `reach` steps from the hypothesis, so the fit refines the
-   structure but cannot replace it. Between rounds each part takes the mean
+   structure but cannot replace it. Detail parameters (the silhouette
+   offsets) join from the third round, once the shape itself sits right, and
+   every kink in a silhouette or width list costs (`smoothCost`), so the
+   simplest outline that fits wins. The error is weighted: the face (eyes,
+   nose, mouth, brows) ×3, the silhouette edge between paper and figure
+   ×2.5, clothes ×0.6. Between rounds each part takes the mean
    target colour where it is the visible top layer (lines take the darker
    half, so a line a pixel off its edge stays a line).
 5. **Export**: scene text, program JSON, SVG, animation page.
@@ -44,15 +49,16 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
 
 | type | parameters | primitives |
 | --- | --- | --- |
-| `head` | cx cy rx ry top jaw tilt | closed Bézier: an ellipse whose top and jaw widths vary |
-| `ellipse` | cx cy rx ry tilt | ellipse (muzzle, chest …) |
-| `ear` | x0 y0 (root) x1 y1 (tip) bend width root tip · rig: swing | one bending, tapering brush stroke |
-| `eye` | cx cy w h tilt iris pupil gazeX gazeY shine lid · rig: open | sclera, iris, pupil, shine (kept inside the sclera), upper lid stroke |
+| `head` | cx cy rx ry top jaw tilt, sil (16 outward offsets) | closed Bézier: an ellipse whose top and jaw widths vary, then its own silhouette (cheeks, chin, asymmetry) |
+| `ellipse` | cx cy rx ry tilt, sil (12 offsets) | ellipse (muzzle, chest …) |
+| `ear` | pts (spine) wl wr (half width per spine point on each side) rootRound tipRound · rig: swing | structural stroke: a closed outline around a spine, asymmetric width, shaped ends; swing bends the spine progressively |
+| `eye` | cx cy w h tilt iris pupil gazeX gazeY shine shineX shineY lid · rig: open | sclera, iris, pupil, shine (kept inside the sclera), upper lid stroke |
 | `nose` | cx cy w h top jaw tilt | rounded closed shape and its shine |
 | `mouth` | x0 y0 x1 y1 (corners) upper lower lip tongueX tongueY tongueW tongueH cheekLX cheekLY cheekRX cheekRY · rig: smile | opening, tongue (kept inside), lip line and two branches into the cheeks |
 | `brow` | x0 y0 x1 y1 bend width · rig: lift | one stroke |
 | `blob` | pts | free closed shape (clothes, a scarf …) |
-| `stroke` | pts width root tip | free brush stroke |
+| `stroke` | pts width root tip | free brush stroke (a line) |
+| `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
 its children as a group in the SVG.
@@ -64,19 +70,21 @@ its children as a group in the SVG.
 ellipse  chest    -       cx=58 cy=86 rx=26 ry=18 color=#d9a86a
 blob     scarf    chest   pts=30,76;45,82;60,86;74,80;72,92;62,104;46,105;38,94
 head     head     -       cx=60 cy=38 rx=25 ry=32 top=0.95 jaw=0.75 tilt=6
-ear      ear_l    head    x0=33 y0=17 x1=25 y1=60 bend=-5 width=20
+ear      ear_l    head    pts=36,15;31,25;24,38;22,50;26,60 wl=3,8,12,9,3 wr=3,6,10,10,4
 eye      eye_l    head    cx=51 cy=30.5 w=5 h=4 iris=3.6 pupil=2.2 gazeX=-0.45
 nose     nose     head    cx=68 cy=43 w=7 h=5.5 jaw=0.55
 mouth    mouth    head    x0=50 y0=55 x1=69 y1=57 lower=8.5 tongueW=6 tongueH=4
 ```
 
 Source pixels, degrees. `color=` sets the first part; other parts by name
-(`iris=#503020`). Parameters left out take the type's defaults.
+(`iris=#503020`). Lists: `pts=x,y;x,y…`, `wl=`/`wr=`/`sil=` comma
+separated. Parameters left out take the type's defaults. `wl` is the side to
+the viewer's left when the spine runs downward.
 
 ## Result on the 114 px dog avatar
 
-14 objects, 27 primitives, 133 fitted parameters; mean colour error 38
-(hypothesis) → 21 after fitting, about 4 s. StrokeTrace on the same picture:
+18 objects, 31 primitives, 241 fitted parameters; mean colour error 38
+(hypothesis) → 20 after fitting, about 12 s. StrokeTrace on the same picture:
 116 strokes, error 15. SSR gives up pixel accuracy for structure: every
 primitive is a named part that can be moved.
 
@@ -84,7 +92,9 @@ primitive is a named part that can be moved.
 
 - The hypothesis is written by hand (or by an AI reading the picture); there
   is no automatic object detection.
-- No fur strokes, outlines or shading inside an object: each part is one
-  flat colour.
+- No outlines or shading inside an object: each part is one flat colour
+  (the muzzle shows it: its lit top and shaded chin average to one tone).
+- No levels of detail yet (a coarse program first, strokes added while they
+  pay for themselves).
 - Children are not stored relative to their parent, so fitting the head does
   not carry the eyes along (the rig's group transform does).
