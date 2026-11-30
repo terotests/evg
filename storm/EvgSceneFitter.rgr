@@ -1,0 +1,489 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgSceneFitter.rgr — Semantic Stroke Reconstruction: fit a scene to a bitmap
+; ==============================================================================
+;
+; The scene (EvgSceneModel) is the hypothesis: which objects, which
+; primitives, in which order. The fitter only refines it. Every part is drawn
+; on an EvgStrokeCanvas over the paper; then, object by object in drawing
+; order, each parameter is nudged ±step and kept when the picture gets closer
+; to the target in the object's neighbourhood (coordinate descent; the step
+; halves each round). Colours are refitted between rounds: each part takes
+; the mean target colour of the pixels where it is the visible top layer.
+;
+; A parameter may move at most `reach` steps from the hypothesis, so the fit
+; cannot turn an eye into a patch of fur: structure comes from the
+; hypothesis, the pixels only tune it.
+; ==============================================================================
+
+Import "EvgSceneModel.rgr"
+Import "EvgStrokeCanvas.rgr"
+Import "EvgStrokeTracer.rgr"
+
+class EvgSceneFitter {
+    def scene:EvgScene
+    def w:int 0
+    def h:int 0
+    def scale:double 4.0
+    def tr:[double]
+    def tg:[double]
+    def tb:[double]
+    def canvas:EvgStrokeCanvas
+    ; hypothesis values, per object, to bound the fit
+    def startVals:[double]
+    def startOffsets:[int]
+    ; the hypothesis as drawn before fitting
+    def hypR:[double]
+    def hypG:[double]
+    def hypB:[double]
+    def rounds:int 6
+    def reach:double 4.0
+    def initialError:double 0.0
+    def finalError:double 0.0
+    def accepted:int 0
+    def tried:int 0
+
+    Constructor () {
+        def a:[double]
+        tr = a
+        def b:[double]
+        tg = b
+        def c:[double]
+        tb = c
+        def d:[double]
+        startVals = d
+        def e:[int]
+        startOffsets = e
+        def f:[double]
+        hypR = f
+        def g:[double]
+        hypG = g
+        def k:[double]
+        hypB = k
+        scene = (new EvgScene())
+        canvas = (new EvgStrokeCanvas())
+    }
+
+    sfn create:EvgSceneFitter (img:ImageBuffer sc:EvgScene scale:int) {
+        def f (new EvgSceneFitter())
+        def opts:EvgStrokeOptions (EvgStrokeOptions.defaults())
+        opts.scale = scale
+        def t:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img opts))
+        f.scene = sc
+        f.w = t.w
+        f.h = t.h
+        f.scale = t.scale
+        f.tr = t.pr
+        f.tg = t.pg
+        f.tb = t.pb
+        if (sc.width == 0) {
+            sc.width = img.width
+            sc.height = img.height
+        }
+        f.paperFromBorder()
+        f.buildCanvas()
+        return f
+    }
+
+    ; the paper is the mean colour of the picture's border
+    fn paperFromBorder:void () {
+        def sr:double 0.0
+        def sg:double 0.0
+        def sb:double 0.0
+        def n:double 0.0
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                if ((x < 2) || (y < 2) || (x >= (w - 2)) || (y >= (h - 2))) {
+                    def i:int ((y * w) + x)
+                    sr = (sr + (itemAt tr i))
+                    sg = (sg + (itemAt tg i))
+                    sb = (sb + (itemAt tb i))
+                    n = (n + 1.0)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        if (n > 0.0) {
+            scene.bgR = (EvgStrokeTracer.clampByte((sr / n)))
+            scene.bgG = (EvgStrokeTracer.clampByte((sg / n)))
+            scene.bgB = (EvgStrokeTracer.clampByte((sb / n)))
+        }
+    }
+
+    fn buildCanvas:void () {
+        scene.buildAll(scale)
+        canvas = (EvgStrokeCanvas.create(w h))
+        canvas.setTarget(tr tg tb)
+        canvas.bgR = (to_double scene.bgR)
+        canvas.bgG = (to_double scene.bgG)
+        canvas.bgB = (to_double scene.bgB)
+        clear startVals
+        clear startOffsets
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            o.first = (array_length canvas.strokes)
+            def p:int 0
+            while (p < (array_length o.parts)) {
+                canvas.add((itemAt o.parts p))
+                p = (p + 1)
+            }
+            push startOffsets (array_length startVals)
+            def k:int 0
+            while (k < (array_length o.vals)) {
+                push startVals (itemAt o.vals k)
+                k = (k + 1)
+            }
+            i = (i + 1)
+        }
+    }
+
+    fn rebuild:void (o:EvgSceneObject) {
+        EvgSceneModel.build(o scale)
+        def p:int 0
+        while (p < (array_length o.parts)) {
+            def idx:int (o.first + p)
+            set canvas.strokes idx (itemAt o.parts p)
+            canvas.refresh(idx)
+            p = (p + 1)
+        }
+    }
+
+    fn meanError:double (e:double) {
+        return (e / (to_double (w * h)))
+    }
+
+    ; ----------------------------------------------------------------------
+    ; colours
+    ; ----------------------------------------------------------------------
+
+    ; Each part takes the mean target colour where it is the visible top
+    ; layer (coverage over half), if it is visible on enough pixels.
+    fn refitColours:void () {
+        def n:int (w * h)
+        def top:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        while (i < n) {
+            set top i (0 - 1)
+            i = (i + 1)
+        }
+        def k:int 0
+        def ns:int (array_length canvas.strokes)
+        while (k < ns) {
+            def c:EvgStrokeCoverage (itemAt canvas.covs k)
+            def y:int 0
+            while (y < c.h) {
+                def x:int 0
+                while (x < c.w) {
+                    def v:int (buffer_get c.data ((y * c.w) + x))
+                    if (v > 140) {
+                        def gx:int (c.x0 + x)
+                        def gy:int (c.y0 + y)
+                        if ((gx >= 0) && (gy >= 0) && (gx < w) && (gy < h)) {
+                            set top ((gy * w) + gx) k
+                        }
+                    }
+                    x = (x + 1)
+                }
+                y = (y + 1)
+            }
+            k = (k + 1)
+        }
+        def sr:[double] (EvgStrokeTracer.zerosD(ns))
+        def sg:[double] (EvgStrokeTracer.zerosD(ns))
+        def sb:[double] (EvgStrokeTracer.zerosD(ns))
+        def cnt:[double] (EvgStrokeTracer.zerosD(ns))
+        i = 0
+        while (i < n) {
+            def t:int (itemAt top i)
+            if (t >= 0) {
+                set sr t ((itemAt sr t) + (itemAt tr i))
+                set sg t ((itemAt sg t) + (itemAt tg i))
+                set sb t ((itemAt sb t) + (itemAt tb i))
+                set cnt t ((itemAt cnt t) + 1.0)
+            }
+            i = (i + 1)
+        }
+        ; a line takes the darker half of what it covers: a thin stroke a
+        ; pixel off its edge must not turn into the colour beside it
+        def lum:[double] (EvgStrokeTracer.zerosD(ns))
+        i = 0
+        while (i < n) {
+            def t2:int (itemAt top i)
+            if (t2 >= 0) {
+                set lum t2 ((itemAt lum t2) + (((itemAt tr i) + (itemAt tg i)) + (itemAt tb i)))
+            }
+            i = (i + 1)
+        }
+        def isLine:[int] (EvgStrokeTracer.zerosI(ns))
+        def li:int 0
+        while (li < (array_length scene.objects)) {
+            def lo:EvgSceneObject (itemAt scene.objects li)
+            def lp:int 0
+            while (lp < (array_length lo.parts)) {
+                if (EvgSceneModel.isLinePart(lo lp)) {
+                    def idx0:int (lo.first + lp)
+                    set isLine idx0 1
+                    if ((itemAt cnt idx0) > 0.0) {
+                        set lum idx0 ((itemAt lum idx0) / (itemAt cnt idx0))
+                    }
+                    set sr idx0 0.0
+                    set sg idx0 0.0
+                    set sb idx0 0.0
+                    set cnt idx0 0.0
+                }
+                lp = (lp + 1)
+            }
+            li = (li + 1)
+        }
+        i = 0
+        while (i < n) {
+            def t3:int (itemAt top i)
+            if (t3 >= 0) {
+                if ((itemAt isLine t3) == 1) {
+                    if ((((itemAt tr i) + (itemAt tg i)) + (itemAt tb i)) <= (itemAt lum t3)) {
+                        set sr t3 ((itemAt sr t3) + (itemAt tr i))
+                        set sg t3 ((itemAt sg t3) + (itemAt tg i))
+                        set sb t3 ((itemAt sb t3) + (itemAt tb i))
+                        set cnt t3 ((itemAt cnt t3) + 1.0)
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+        def minPix:double ((scale * scale) * 1.5)
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            def p:int 0
+            while (p < (array_length o.parts)) {
+                def idx:int (o.first + p)
+                def m:double (itemAt cnt idx)
+                if (m >= minPix) {
+                    def r:int (EvgStrokeTracer.clampByte(((itemAt sr idx) / m)))
+                    def g:int (EvgStrokeTracer.clampByte(((itemAt sg idx) / m)))
+                    def b:int (EvgStrokeTracer.clampByte(((itemAt sb idx) / m)))
+                    set o.partR p r
+                    set o.partG p g
+                    set o.partB p b
+                    def s:EvgBrushStroke (itemAt o.parts p)
+                    s.r = r
+                    s.g = g
+                    s.b = b
+                }
+                p = (p + 1)
+            }
+            oi = (oi + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; geometry
+    ; ----------------------------------------------------------------------
+
+    ; bounding box of an object's parts (working px), grown by `pad`
+    fn boxOf:[int] (o:EvgSceneObject pad:int) {
+        def x0:int w
+        def y0:int h
+        def x1:int 0
+        def y1:int 0
+        def p:int 0
+        while (p < (array_length o.parts)) {
+            def c:EvgStrokeCoverage (itemAt canvas.covs (o.first + p))
+            if (c.w > 0) {
+                if (c.x0 < x0) {
+                    x0 = c.x0
+                }
+                if (c.y0 < y0) {
+                    y0 = c.y0
+                }
+                if ((c.x0 + c.w) > x1) {
+                    x1 = (c.x0 + c.w)
+                }
+                if ((c.y0 + c.h) > y1) {
+                    y1 = (c.y0 + c.h)
+                }
+            }
+            p = (p + 1)
+        }
+        def out:[int]
+        push out (EvgSceneFitter.clampI((x0 - pad) 0 w))
+        push out (EvgSceneFitter.clampI((y0 - pad) 0 h))
+        push out (EvgSceneFitter.clampI((x1 + pad) 0 w))
+        push out (EvgSceneFitter.clampI((y1 + pad) 0 h))
+        return out
+    }
+
+    sfn clampI:int (v:int lo:int hi:int) {
+        if (v < lo) {
+            return lo
+        }
+        if (v > hi) {
+            return hi
+        }
+        return v
+    }
+
+    fn errorOfBox:double (b:[int]) {
+        def none (new EvgStrokeCoverage())
+        return (canvas.regionError((itemAt b 0) (itemAt b 1) (itemAt b 2) (itemAt b 3) (0 - 1) (0 - 1) none))
+    }
+
+    sfn isSize:boolean (key:string) {
+        return ((key == "rx") || (key == "ry") || (key == "w") || (key == "h") || (key == "iris") || (key == "pupil") || (key == "width") || (key == "lid") || (key == "tongueW") || (key == "tongueH") || (key == "lower") || (key == "shine"))
+    }
+
+    ; one coordinate-descent sweep over an object's parameters
+    fn fitObject:void (oi:int stepScale:double) {
+        def o:EvgSceneObject (itemAt scene.objects oi)
+        def base0:int (itemAt startOffsets oi)
+        def k:int 0
+        while (k < (array_length o.keys)) {
+            if ((itemAt o.fits k) == 1) {
+                def key:string (itemAt o.keys k)
+                def step:double ((itemAt o.steps k) * stepScale)
+                def v0:double (itemAt startVals (base0 + k))
+                def lim:double ((itemAt o.steps k) * reach)
+                def pad:int (to_int ((((step * 2.0) + 2.0) * scale) + 2.0))
+                def box:[int] (this.boxOf(o pad))
+                def best:double (this.errorOfBox(box))
+                def cur:double (itemAt o.vals k)
+                def done:boolean false
+                def dir:int 0
+                while ((dir < 2) && (done == false)) {
+                    def cand:double (cur + step)
+                    if (dir == 1) {
+                        cand = (cur - step)
+                    }
+                    def ok:boolean true
+                    if ((cand > (v0 + lim)) || (cand < (v0 - lim))) {
+                        ok = false
+                    }
+                    if ((EvgSceneFitter.isSize(key)) && (cand < 0.3)) {
+                        ok = false
+                    }
+                    if ok {
+                        tried = (tried + 1)
+                        set o.vals k cand
+                        this.rebuild(o)
+                        def e:double (this.errorOfBox(box))
+                        if (e < (best - 0.5)) {
+                            best = e
+                            done = true
+                            accepted = (accepted + 1)
+                        } {
+                            set o.vals k cur
+                            this.rebuild(o)
+                        }
+                    }
+                    dir = (dir + 1)
+                }
+            }
+            k = (k + 1)
+        }
+    }
+
+    fn fit:void () {
+        this.refitColours()
+        initialError = (canvas.totalError())
+        def n:int (w * h)
+        clear hypR
+        clear hypG
+        clear hypB
+        def i:int 0
+        while (i < n) {
+            push hypR (itemAt canvas.outR i)
+            push hypG (itemAt canvas.outG i)
+            push hypB (itemAt canvas.outB i)
+            i = (i + 1)
+        }
+        def stepScale:double 2.0
+        def r:int 0
+        while (r < rounds) {
+            def oi:int 0
+            while (oi < (array_length scene.objects)) {
+                this.fitObject(oi stepScale)
+                oi = (oi + 1)
+            }
+            this.refitColours()
+            ; a step is kept for two rounds before it halves
+            if ((r % 2) == 1) {
+                stepScale = (stepScale * 0.5)
+            }
+            r = (r + 1)
+        }
+        finalError = (canvas.totalError())
+    }
+
+    ; ----------------------------------------------------------------------
+    ; pictures
+    ; ----------------------------------------------------------------------
+
+    fn renderRaster:RasterBuffer () {
+        canvas.renderAll()
+        def rb (new RasterBuffer())
+        rb.create(w h)
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                rb.setPixel(x y (EvgStrokeTracer.clampByte((itemAt canvas.outR i))) (EvgStrokeTracer.clampByte((itemAt canvas.outG i))) (EvgStrokeTracer.clampByte((itemAt canvas.outB i))) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return rb
+    }
+
+    ; target | hypothesis as given | fitted | error
+    fn compareRaster:RasterBuffer () {
+        canvas.renderAll()
+        def rb (new RasterBuffer())
+        def gap:int 8
+        rb.createWithColor(((w * 4) + (gap * 3)) h 255 255 255 255)
+        def hasHyp:boolean ((array_length hypR) == (w * h))
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                def r0:double (itemAt tr i)
+                def g0:double (itemAt tg i)
+                def b0:double (itemAt tb i)
+                def r1:double (itemAt canvas.outR i)
+                def g1:double (itemAt canvas.outG i)
+                def b1:double (itemAt canvas.outB i)
+                rb.setPixel(x y (EvgStrokeTracer.clampByte(r0)) (EvgStrokeTracer.clampByte(g0)) (EvgStrokeTracer.clampByte(b0)) 255)
+                if hasHyp {
+                    rb.setPixel((x + w + gap) y (EvgStrokeTracer.clampByte((itemAt hypR i))) (EvgStrokeTracer.clampByte((itemAt hypG i))) (EvgStrokeTracer.clampByte((itemAt hypB i))) 255)
+                }
+                rb.setPixel((x + ((w + gap) * 2)) y (EvgStrokeTracer.clampByte(r1)) (EvgStrokeTracer.clampByte(g1)) (EvgStrokeTracer.clampByte(b1)) 255)
+                def dr:double (r1 - r0)
+                def dg:double (g1 - g0)
+                def db:double (b1 - b0)
+                def e:double ((sqrt (((dr * dr) + (dg * dg)) + (db * db))) * 2.0)
+                rb.setPixel((x + ((w + gap) * 3)) y 255 (EvgStrokeTracer.clampByte((255.0 - e))) (EvgStrokeTracer.clampByte((255.0 - e))) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return rb
+    }
+
+    fn statsJson:string () {
+        def s:string "  \"stats\": {"
+        s = (s + "\"objects\": " + (to_string (array_length scene.objects)))
+        s = (s + ", \"primitives\": " + (to_string (scene.partCount())))
+        s = (s + ", \"fittedParams\": " + (to_string (scene.paramCount())))
+        s = (s + ", \"meanErrorHypothesis\": " + (EvgBrushStroke.fmt((this.meanError(initialError)) 2)))
+        s = (s + ", \"meanErrorFitted\": " + (EvgBrushStroke.fmt((this.meanError(finalError)) 2)))
+        s = (s + ", \"rounds\": " + (to_string rounds))
+        s = (s + ", \"moves\": " + (to_string accepted) + "},\n")
+        return s
+    }
+}

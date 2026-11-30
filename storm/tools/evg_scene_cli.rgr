@@ -1,0 +1,160 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; evg_scene_cli.rgr — Semantic Stroke Reconstruction from a command line
+; ==============================================================================
+;
+;   evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]
+;             [--scale 4] [--rounds 6] [--reach 4]
+;
+; Writes into outdir:
+;   <name>.scene        the fitted scene text (feed it back in to refine)
+;   <name>.json         the program: objects, parameters, rig, primitives
+;   <name>.svg          objects appear one by one in drawing order
+;   <name>.static.svg   the finished drawing, one <g> per object
+;   <name>.png          the fitted scene as the fitter's rasteriser draws it
+;   <name>.compare.png  target | hypothesis | fitted | error
+; ==============================================================================
+
+Import "../EvgSceneFitter.rgr"
+Import "pkg:image/PNGDecoder.rgr"
+Import "pkg:image/PNGEncoder.rgr"
+Import "pkg:image/JPEGDecoder.rgr"
+
+class EvgSceneCli {
+
+    Constructor () {
+    }
+
+    sfn m@(main):void () {
+        def cli (new EvgSceneCli())
+        cli.run()
+    }
+
+    sfn lastSepOf:int (path:string) {
+        def a:int (lastIndexOf path "/")
+        def b:int (lastIndexOf path "\\")
+        if (b > a) {
+            return b
+        }
+        return a
+    }
+
+    sfn dirOf:string (path:string) {
+        def sep:int (EvgSceneCli.lastSepOf(path))
+        if (sep < 0) {
+            return "."
+        }
+        return (substring path 0 sep)
+    }
+
+    sfn fileOf:string (path:string) {
+        def sep:int (EvgSceneCli.lastSepOf(path))
+        if (sep < 0) {
+            return path
+        }
+        return (substring path (sep + 1) (strlen path))
+    }
+
+    fn decodeImage:ImageBuffer (bytes:buffer) {
+        def fail (new ImageBuffer())
+        fail.init(1 1)
+        if ((buffer_length bytes) < 4) {
+            return fail
+        }
+        def b0:int (buffer_get bytes 0)
+        def b1:int (buffer_get bytes 1)
+        if ((b0 == 137) && (b1 == 80)) {
+            def png (new PNGDecoder())
+            return (png.decodeBytes(bytes))
+        }
+        if ((b0 == 255) && (b1 == 216)) {
+            def jpg (new JPEGDecoder())
+            jpg.quiet = true
+            return (jpg.decodeBytes(bytes))
+        }
+        return fail
+    }
+
+    fn printUsage:void () {
+        print "evg-scene — Semantic Stroke Reconstruction (fit a scene of objects)"
+        print ""
+        print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
+        print "            [--scale 4] [--rounds 6] [--reach 4]"
+    }
+
+    fn run:void () {
+        def argCount:int (shell_arg_cnt)
+        def positional:[string]
+        def name:string "scene"
+        def scale:int 4
+        def rounds:int 6
+        def reach:double 4.0
+        def i:int 0
+        while (i < argCount) {
+            def arg:string (shell_arg i)
+            if ((indexOf arg "--") == 0) {
+                def key:string (substring arg 2 (strlen arg))
+                def value:string ""
+                if ((i + 1) < argCount) {
+                    value = (shell_arg (i + 1))
+                    i = (i + 1)
+                }
+                if (key == "name") {
+                    name = value
+                }
+                if (key == "scale") {
+                    scale = (to_int (EvgSceneModel.num(value)))
+                }
+                if (key == "rounds") {
+                    rounds = (to_int (EvgSceneModel.num(value)))
+                }
+                if (key == "reach") {
+                    reach = (EvgSceneModel.num(value))
+                }
+            } {
+                push positional arg
+            }
+            i = (i + 1)
+        }
+        if ((array_length positional) != 3) {
+            this.printUsage()
+            return
+        }
+        def inputPath:string (itemAt positional 0)
+        def scenePath:string (itemAt positional 1)
+        def outDir:string (itemAt positional 2)
+        if ((file_exists (EvgSceneCli.dirOf(inputPath)) (EvgSceneCli.fileOf(inputPath))) == false) {
+            print ("no such file: " + inputPath)
+            return
+        }
+        if ((file_exists (EvgSceneCli.dirOf(scenePath)) (EvgSceneCli.fileOf(scenePath))) == false) {
+            print ("no such file: " + scenePath)
+            return
+        }
+        def img:ImageBuffer (this.decodeImage((buffer_read_file (EvgSceneCli.dirOf(inputPath)) (EvgSceneCli.fileOf(inputPath)))))
+        if ((img.width < 2) && (img.height < 2)) {
+            print ("not a PNG or JPEG this build can decode: " + inputPath)
+            return
+        }
+        def text:string (buffer_to_string (buffer_read_file (EvgSceneCli.dirOf(scenePath)) (EvgSceneCli.fileOf(scenePath))))
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.width = img.width
+        sc.height = img.height
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc scale))
+        f.rounds = rounds
+        f.reach = reach
+        f.fit()
+        sc.buildAll(f.scale)
+        write_file outDir (name + ".scene") (sc.toText())
+        write_file outDir (name + ".json") (sc.toJson(name (f.statsJson())))
+        write_file outDir (name + ".svg") (sc.toSvg(true))
+        write_file outDir (name + ".static.svg") (sc.toSvg(false))
+        def enc (new PNGEncoder())
+        buffer_write_file outDir (name + ".png") (enc.encodeQuiet((f.renderRaster())))
+        def enc2 (new PNGEncoder())
+        buffer_write_file outDir (name + ".compare.png") (enc2.encodeQuiet((f.compareRaster())))
+        print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.partCount())) + " primitives, " + (to_string (sc.paramCount())) + " fitted parameters")
+        print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept")
+    }
+}

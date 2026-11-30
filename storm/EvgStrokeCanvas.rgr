@@ -100,6 +100,9 @@ class EvgStrokeCanvas {
         if (n == 0) {
             return cov
         }
+        if (s.closed && (n > 2)) {
+            return (this.polygonCoverage(s.sx s.sy))
+        }
         def pad:double ((s.maxWidth * 0.5) + 1.5)
         def minX:double 1000000.0
         def minY:double 1000000.0
@@ -169,6 +172,137 @@ class EvgStrokeCanvas {
                 lastX = x
                 lastY = y
             }
+            i = (i + 1)
+        }
+        return cov
+    }
+
+    ; Filled polygon (even-odd), antialiased: four sub-scanlines per pixel
+    ; row, exact horizontal coverage along each.
+    fn polygonCoverage:EvgStrokeCoverage (xs:[double] ys:[double]) {
+        def cov (new EvgStrokeCoverage())
+        def n:int (array_length xs)
+        def minX:double 1000000.0
+        def minY:double 1000000.0
+        def maxX:double (0.0 - 1000000.0)
+        def maxY:double (0.0 - 1000000.0)
+        def i:int 0
+        while (i < n) {
+            def x:double (itemAt xs i)
+            def y:double (itemAt ys i)
+            if (x < minX) {
+                minX = x
+            }
+            if (y < minY) {
+                minY = y
+            }
+            if (x > maxX) {
+                maxX = x
+            }
+            if (y > maxY) {
+                maxY = y
+            }
+            i = (i + 1)
+        }
+        def bx0:int (floor minX)
+        def by0:int (floor minY)
+        def bx1:int ((floor maxX) + 1)
+        def by1:int ((floor maxY) + 1)
+        if (bx0 < 0) {
+            bx0 = 0
+        }
+        if (by0 < 0) {
+            by0 = 0
+        }
+        if (bx1 > w) {
+            bx1 = w
+        }
+        if (by1 > h) {
+            by1 = h
+        }
+        if ((bx1 <= bx0) || (by1 <= by0)) {
+            return cov
+        }
+        cov.x0 = bx0
+        cov.y0 = by0
+        cov.w = (bx1 - bx0)
+        cov.h = (by1 - by0)
+        def acc:[double]
+        def total:int (cov.w * cov.h)
+        i = 0
+        while (i < total) {
+            push acc 0.0
+            i = (i + 1)
+        }
+        def py:int by0
+        def xsCross:[double]
+        while (py < by1) {
+            def sub:int 0
+            while (sub < 4) {
+                def sy:double ((to_double py) + (((to_double sub) + 0.5) / 4.0))
+                clear xsCross
+                def e:int 0
+                while (e < n) {
+                    def e2:int (e + 1)
+                    if (e2 >= n) {
+                        e2 = 0
+                    }
+                    def ay:double (itemAt ys e)
+                    def by:double (itemAt ys e2)
+                    if (((ay <= sy) && (by > sy)) || ((by <= sy) && (ay > sy))) {
+                        def ax:double (itemAt xs e)
+                        def bx:double (itemAt xs e2)
+                        push xsCross (ax + (((sy - ay) / (by - ay)) * (bx - ax)))
+                    }
+                    e = (e + 1)
+                }
+                def sorted:[double] (sort xsCross)
+                def k:int 0
+                while ((k + 1) < (array_length sorted)) {
+                    def xa:double (itemAt sorted k)
+                    def xb:double (itemAt sorted (k + 1))
+                    if (xa < (to_double bx0)) {
+                        xa = (to_double bx0)
+                    }
+                    if (xb > (to_double bx1)) {
+                        xb = (to_double bx1)
+                    }
+                    if (xb > xa) {
+                        def ca:int (floor xa)
+                        def cb:int (floor xb)
+                        def row:int ((py - by0) * cov.w)
+                        if (ca == cb) {
+                            def o0:int (row + (ca - bx0))
+                            set acc o0 ((itemAt acc o0) + ((xb - xa) * 0.25))
+                        } {
+                            def o1:int (row + (ca - bx0))
+                            set acc o1 ((itemAt acc o1) + (((to_double (ca + 1)) - xa) * 0.25))
+                            def cx:int (ca + 1)
+                            while (cx < cb) {
+                                def o2:int (row + (cx - bx0))
+                                set acc o2 ((itemAt acc o2) + 0.25)
+                                cx = (cx + 1)
+                            }
+                            if (cb < bx1) {
+                                def o3:int (row + (cb - bx0))
+                                set acc o3 ((itemAt acc o3) + ((xb - (to_double cb)) * 0.25))
+                            }
+                        }
+                    }
+                    k = (k + 2)
+                }
+                sub = (sub + 1)
+            }
+            py = (py + 1)
+        }
+        cov.data = (buffer_alloc total)
+        i = 0
+        while (i < total) {
+            def v:double (itemAt acc i)
+            if (v > 1.0) {
+                v = 1.0
+            }
+            buffer_set cov.data i (to_int ((v * 255.0) + 0.5))
             i = (i + 1)
         }
         return cov

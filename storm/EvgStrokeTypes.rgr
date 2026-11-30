@@ -160,6 +160,9 @@ class EvgBrushStroke {
     ; bookkeeping for the optimiser
     def gain:double 0.0
     def alive:boolean true
+    ; A closed shape (filled region) rather than a brush stroke: the control
+    ; points are a closed Catmull-Rom loop and the inside is painted.
+    def closed:boolean false
 
     Constructor () {
         def a:[double]
@@ -172,6 +175,22 @@ class EvgBrushStroke {
         sy = d
         def e:[double]
         st = e
+    }
+
+    fn segmentCount:int () {
+        def n:int (array_length px)
+        if (closed && (n > 2)) {
+            return n
+        }
+        return (n - 1)
+    }
+
+    fn nextIndex:int (i:int) {
+        def j:int (i + 1)
+        if (j >= (array_length px)) {
+            return 0
+        }
+        return j
     }
 
     fn pointCount:int () {
@@ -238,13 +257,25 @@ class EvgBrushStroke {
     fn bezierOf:void (i:int out:[double]) {
         def n:int (array_length px)
         def i0:int (i - 1)
-        if (i0 < 0) {
-            i0 = 0
-        }
         def i2:int (i + 1)
         def i3:int (i + 2)
-        if (i3 > (n - 1)) {
-            i3 = (n - 1)
+        if closed {
+            if (i0 < 0) {
+                i0 = (n - 1)
+            }
+            if (i2 >= n) {
+                i2 = (i2 - n)
+            }
+            if (i3 >= n) {
+                i3 = (i3 - n)
+            }
+        } {
+            if (i0 < 0) {
+                i0 = 0
+            }
+            if (i3 > (n - 1)) {
+                i3 = (n - 1)
+            }
         }
         def x0:double (itemAt px i0)
         def y0:double (itemAt py i0)
@@ -281,12 +312,13 @@ class EvgBrushStroke {
         push c 0.0
         def total:double 0.0
         def i:int 0
-        while (i < (n - 1)) {
+        def segs:int (this.segmentCount())
+        while (i < segs) {
             this.bezierOf(i c)
             def x1:double (itemAt px i)
             def y1:double (itemAt py i)
-            def x2:double (itemAt px (i + 1))
-            def y2:double (itemAt py (i + 1))
+            def x2:double (itemAt px (this.nextIndex(i)))
+            def y2:double (itemAt py (this.nextIndex(i)))
             def dx:double (x2 - x1)
             def dy:double (y2 - y1)
             def chord:double (sqrt ((dx * dx) + (dy * dy)))
@@ -389,6 +421,7 @@ class EvgBrushStroke {
         c.release = release
         c.gain = gain
         c.alive = alive
+        c.closed = closed
         c.resample(1.0)
         return c
     }
@@ -458,12 +491,17 @@ class EvgBrushStroke {
         push c 0.0
         push c 0.0
         def i:int 0
-        while (i < (n - 1)) {
+        def segs:int (this.segmentCount())
+        while (i < segs) {
             this.bezierOf(i c)
+            def nx:int (this.nextIndex(i))
             s = (s + " C" + (EvgBrushStroke.fmt(((itemAt c 0) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt c 1) / unit) 2)))
             s = (s + " " + (EvgBrushStroke.fmt(((itemAt c 2) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt c 3) / unit) 2)))
-            s = (s + " " + (EvgBrushStroke.fmt(((itemAt px (i + 1)) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt py (i + 1)) / unit) 2)))
+            s = (s + " " + (EvgBrushStroke.fmt(((itemAt px nx) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt py nx) / unit) 2)))
             i = (i + 1)
+        }
+        if closed {
+            s = (s + " Z")
         }
         return s
     }
@@ -471,6 +509,9 @@ class EvgBrushStroke {
     ; Filled outline of the stroke (round caps), for an SVG painter that has
     ; no variable-width stroke.
     fn outlineData:string (unit:double) {
+        if closed {
+            return (this.pathData(unit))
+        }
         def n:int (array_length sx)
         if ((n < 2) || (this.isDab())) {
             def cx:double ((itemAt px 0) / unit)
