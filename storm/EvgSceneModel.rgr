@@ -375,6 +375,10 @@ class EvgScene {
                 k = (k + 1)
             }
             s = (s + "},\n")
+            if (o.type == "muzzle") {
+                def an:[double] (EvgSceneModel.anchorsOf(o))
+                s = (s + "     \"anchors\": {\"cornerL\": [" + (EvgBrushStroke.fmt((itemAt an 0) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 1) 2)) + "], \"cornerR\": [" + (EvgBrushStroke.fmt((itemAt an 2) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 3) 2)) + "], \"upperLip\": [" + (EvgBrushStroke.fmt((itemAt an 4) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 5) 2)) + "], \"jaw\": [" + (EvgBrushStroke.fmt((itemAt an 6) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 7) 2)) + "]},\n")
+            }
             s = (s + "     \"rig\": [")
             def rk:int 0
             def first:boolean true
@@ -436,6 +440,14 @@ class EvgScene {
         def i:int 0
         while (i < (array_length objects)) {
             def o:EvgSceneObject (itemAt objects i)
+            if (o.type == "muzzle") {
+                def an2:[double] (EvgSceneModel.anchorsOf(o))
+                def q:int 0
+                while (q < 4) {
+                    s = (s + "<circle fill=\"#2f5bea\" stroke=\"#fff\" stroke-width=\"0.3\" r=\"1\" cx=\"" + (EvgBrushStroke.fmt((itemAt an2 (q * 2)) 2)) + "\" cy=\"" + (EvgBrushStroke.fmt((itemAt an2 ((q * 2) + 1)) 2)) + "\"/>\n")
+                    q = (q + 1)
+                }
+            }
             if (o.type == "ear") {
                 def sp:EvgBrushStroke (EvgSceneModel.spineOf(o))
                 s = (s + "<path stroke-dasharray=\"1 0.8\" d=\"" + (sp.pathData(1.0)) + "\"/>\n")
@@ -585,21 +597,46 @@ class EvgSceneModel {
             o.part("fill" 224 180 120)
         }
         if (t == "muzzle") {
-            ; one shape for the muzzle: its material carries the lit cheek
-            ; pads above and the chin shadow below; the nose and the mouth
-            ; are its children, drawn over it
-            o.param("cx" 50.0 1.0 1)
-            o.param("cy" 50.0 1.0 1)
-            o.param("rx" 15.0 1.0 1)
-            o.param("ry" 12.0 1.0 1)
-            o.param("top" 1.0 0.08 1)
-            o.param("jaw" 0.8 0.08 1)
-            o.param("tilt" 0.0 4.0 1)
-            ; dip of the upper edge between the cheek pads, px
-            o.param("notch" 0.0 0.75 1)
-            EvgSceneModel.declareList(o "s" 16 0.0 1.0 2)
-            EvgSceneModel.declareShade(o 90.0 0.35 0.3)
+            ; The muzzle as one structure: upper-lip pad, mouth opening,
+            ; tongue, lip line, cheek creases and chin line all hang on four
+            ; shared anchors, so they are fitted and animated together:
+            ;   corner L (x0 y0), corner R (x1 y1),
+            ;   upper lip = middle of the upper edge (upper below the corners),
+            ;   jaw = middle of the lower edge (lower below the upper lip).
+            ; The pad's lower edge is the mouth's upper edge.
+            o.param("x0" 0.0 1.0 1)
+            o.param("y0" 0.0 1.0 1)
+            o.param("x1" 0.0 1.0 1)
+            o.param("y1" 0.0 1.0 1)
+            o.param("upper" 0.0 0.75 1)
+            o.param("lower" 8.0 0.75 1)
+            o.param("lip" 1.2 0.3 1)
+            o.param("tongueX" 0.0 0.1 1)
+            o.param("tongueY" 0.6 0.08 1)
+            o.param("tongueW" 6.0 0.75 1)
+            o.param("tongueH" 4.0 0.75 1)
+            o.param("cheekLX" (0.0 - 3.0) 0.75 1)
+            o.param("cheekLY" (0.0 - 6.0) 0.75 1)
+            o.param("cheekRX" 3.0 0.75 1)
+            o.param("cheekRY" (0.0 - 4.0) 0.75 1)
+            ; pad: height above the upper lip, overhang past the corners,
+            ; dip under the nose
+            o.param("padH" 5.0 0.75 1)
+            o.param("padOut" 1.0 0.5 1)
+            o.param("notch" 1.0 0.5 1)
+            ; chin line under the jaw
+            o.param("chinDrop" 2.5 0.5 1)
+            o.param("chinW" 1.0 0.3 1)
+            ; rig: corners up (px); opening factor of the jaw
+            o.param("smile" 0.0 0.0 0)
+            o.param("open" 1.0 0.0 0)
+            o.part("inside" 70 20 24)
+            o.part("tongue" 220 120 130)
             o.part("pad" 236 200 150)
+            o.part("lip" 32 20 20)
+            o.part("cheek_l" 32 20 20)
+            o.part("cheek_r" 32 20 20)
+            o.part("chin" 150 110 70)
         }
         if (t == "ellipse") {
             o.param("cx" 50.0 1.5 1)
@@ -903,7 +940,7 @@ class EvgSceneModel {
     ; thin linework: lids, lips, brows, free strokes
     sfn isLinePart:boolean (o:EvgSceneObject p:int) {
         def nm:string (itemAt o.partNames p)
-        return ((nm == "lid") || (nm == "lip") || (nm == "line") || (nm == "cheek_l") || (nm == "cheek_r"))
+        return ((nm == "lid") || (nm == "lip") || (nm == "line") || (nm == "cheek_l") || (nm == "cheek_r") || (nm == "chin"))
     }
 
     sfn primitiveOf:string (o:EvgSceneObject p:int) {
@@ -972,16 +1009,7 @@ class EvgSceneModel {
         clear o.parts
         def t:string o.type
         if (t == "muzzle") {
-            def off:[double] (EvgSceneModel.listOf(o "s"))
-            ; the notch pulls the top point (k = 12 of 16) and its neighbours in
-            def nt:double (o.get("notch"))
-            while ((array_length off) < 16) {
-                push off 0.0
-            }
-            set off 12 ((itemAt off 12) - nt)
-            set off 11 ((itemAt off 11) - (nt * 0.4))
-            set off 13 ((itemAt off 13) - (nt * 0.4))
-            push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) off 16 sc))
+            EvgSceneModel.buildMuzzle(o sc)
         }
         if (t == "head") {
             push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) (EvgSceneModel.listOf(o "s")) 16 sc))
@@ -1436,6 +1464,9 @@ class EvgSceneModel {
         def my:double ((y0 + y1) * 0.5)
         def up:double (o.get("upper"))
         def lo:double (o.get("lower"))
+        if (o.has("open")) {
+            lo = (lo * (o.get("open")))
+        }
         if (lo < 0.2) {
             lo = 0.2
         }
@@ -1536,6 +1567,131 @@ class EvgSceneModel {
             i = (i + 1)
         }
         s.resample(1.0)
+    }
+
+    ; the four shared anchors (source px): corner L, corner R, upper lip, jaw
+    sfn anchorsOf:[double] (o:EvgSceneObject) {
+        def sm:double (o.get("smile"))
+        def x0:double (o.get("x0"))
+        def y0:double ((o.get("y0")) - sm)
+        def x1:double (o.get("x1"))
+        def y1:double ((o.get("y1")) - sm)
+        def dx:double (x1 - x0)
+        def dy:double (y1 - y0)
+        def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
+        def nx:double ((0.0 - dy) / len)
+        def ny:double (dx / len)
+        def up:double (o.get("upper"))
+        def lo:double ((o.get("lower")) * (o.get("open")))
+        if (lo < 0.2) {
+            lo = 0.2
+        }
+        def mx:double ((x0 + x1) * 0.5)
+        def my:double ((y0 + y1) * 0.5)
+        def out:[double]
+        push out x0
+        push out y0
+        push out x1
+        push out y1
+        push out (mx + (nx * up))
+        push out (my + (ny * up))
+        push out (mx + (nx * (up + lo)))
+        push out (my + (ny * (up + lo)))
+        return out
+    }
+
+    sfn atLeastD:double (v:double lo:double) {
+        if (v < lo) {
+            return lo
+        }
+        return v
+    }
+
+    sfn buildMuzzle:void (o:EvgSceneObject sc:double) {
+        ; inside, tongue, lip, cheek_l, cheek_r from the mouth builder
+        EvgSceneModel.buildMouth(o sc)
+        def inside:EvgBrushStroke (itemAt o.parts 0)
+        def tongue:EvgBrushStroke (itemAt o.parts 1)
+        def lip:EvgBrushStroke (itemAt o.parts 2)
+        def chl:EvgBrushStroke (itemAt o.parts 3)
+        def chr:EvgBrushStroke (itemAt o.parts 4)
+        def a:[double] (EvgSceneModel.anchorsOf(o))
+        def x0:double (itemAt a 0)
+        def y0:double (itemAt a 1)
+        def x1:double (itemAt a 2)
+        def y1:double (itemAt a 3)
+        def ux:double (itemAt a 4)
+        def uy:double (itemAt a 5)
+        def jx:double (itemAt a 6)
+        def jy:double (itemAt a 7)
+        def dx:double (x1 - x0)
+        def dy:double (y1 - y0)
+        def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
+        def tx:double (dx / len)
+        def ty:double (dy / len)
+        def nx:double (0.0 - ty)
+        def ny:double tx
+        def ph:double (EvgSceneModel.atLeastD((o.get("padH")) 0.3))
+        def po:double (EvgSceneModel.atLeastD((o.get("padOut")) 0.0))
+        def nt:double (o.get("notch"))
+        ; pad: along the upper lip (the mouth's own upper edge), round the
+        ; right corner, over two lobes and the notch, back round the left
+        def pad (new EvgBrushStroke())
+        pad.closed = true
+        def k:int 0
+        while (k <= 4) {
+            def t:double ((to_double k) / 4.0)
+            pad.addPoint(((EvgSceneModel.quad(x0 ux x1 t)) * sc) ((EvgSceneModel.quad(y0 uy y1 t)) * sc))
+            k = (k + 1)
+        }
+        pad.addPoint((((x1 + (tx * po)) - ((nx * ph) * 0.35)) * sc) (((y1 + (ty * po)) - ((ny * ph) * 0.35)) * sc))
+        def ts:[double]
+        push ts 0.85
+        push ts 0.66
+        push ts 0.5
+        push ts 0.34
+        push ts 0.15
+        def hs:[double]
+        push hs 0.75
+        push hs 1.0
+        push hs 0.0
+        push hs 1.0
+        push hs 0.75
+        k = 0
+        while (k < 5) {
+            def t2:double (itemAt ts k)
+            def h2:double (ph * (itemAt hs k))
+            if (k == 2) {
+                h2 = (ph - nt)
+            }
+            def bx:double (EvgSceneModel.quad(x0 ux x1 t2))
+            def by:double (EvgSceneModel.quad(y0 uy y1 t2))
+            pad.addPoint(((bx - (nx * h2)) * sc) ((by - (ny * h2)) * sc))
+            k = (k + 1)
+        }
+        pad.addPoint((((x0 - (tx * po)) - ((nx * ph) * 0.35)) * sc) (((y0 - (ty * po)) - ((ny * ph) * 0.35)) * sc))
+        pad.resample(1.0)
+        ; chin: under the jaw, following the lower edge
+        def cd:double (o.get("chinDrop"))
+        def chin (new EvgBrushStroke())
+        k = 0
+        while (k <= 6) {
+            def t3:double (0.12 + (((to_double k) / 6.0) * 0.76))
+            def qx:double (EvgSceneModel.quad(x0 jx x1 t3))
+            def qy:double (EvgSceneModel.quad(y0 jy y1 t3))
+            chin.addPoint(((qx + (nx * cd)) * sc) ((qy + (ny * cd)) * sc))
+            k = (k + 1)
+        }
+        chin.resample(1.0)
+        EvgSceneModel.taper(chin ((EvgSceneModel.atLeastD((o.get("chinW")) 0.3)) * sc) 0.2 0.3 0.2 0.3)
+        clear o.parts
+        push o.parts inside
+        push o.parts tongue
+        push o.parts pad
+        push o.parts lip
+        push o.parts chl
+        push o.parts chr
+        push o.parts chin
     }
 
     sfn buildBrow:void (o:EvgSceneObject sc:double) {

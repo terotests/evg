@@ -48,7 +48,7 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
 ## Material
 
 Geometry describes structure, material describes appearance, the rig
-describes behaviour. The main part of a head, ellipse, muzzle or ear has a
+describes behaviour. The main part of a head, ellipse or ear has a
 two-tone material: a lit colour and a shadow colour, blended by a soft step
 in the part's *own* coordinates, never in picture pixels:
 
@@ -74,7 +74,7 @@ left hard-edged (drawn style); `shadeStrength` scales it.
 | --- | --- | --- |
 | `head` | cx cy rx ry top jaw tilt, sil (16 outward offsets) | closed Bézier: an ellipse whose top and jaw widths vary, then its own silhouette (cheeks, chin, asymmetry) |
 | `ellipse` | cx cy rx ry tilt, sil (12 offsets) · material | ellipse (chest …) |
-| `muzzle` | cx cy rx ry top jaw tilt notch, sil (16) · material | one shape: its material carries the lit cheek pads above and the chin shadow below; nose and mouth are its children, drawn over it, so the shadow never covers the mouth |
+| `muzzle` | anchors x0 y0 (corner L) x1 y1 (corner R) upper (upper lip) lower (jaw); padH padOut notch, mouth and tongue params, cheek creases, chinDrop chinW · rig: smile, open | one structure: upper-lip pad, mouth opening, tongue, lip line, cheek creases and chin line hang on the four shared anchors; the pad's lower edge *is* the mouth's upper edge, so they are fitted and animated together. Shadow below the jaw belongs to the head's material, not to the muzzle |
 | `ear` | pts (spine) wl wr (half width per spine point on each side) rootRound tipRound · rig: swing | structural stroke: a closed outline around a spine, asymmetric width, shaped ends; swing bends the spine progressively |
 | `eye` | cx cy w h tilt iris pupil gazeX gazeY shine shineX shineY lid · rig: open | sclera, iris, pupil, shine (kept inside the sclera), upper lid stroke |
 | `nose` | cx cy w h top jaw tilt | rounded closed shape and its shine |
@@ -107,14 +107,18 @@ the viewer's left when the spine runs downward.
 
 ## Result on the 114 px dog avatar
 
-| | baseline | with material |
-| --- | --- | --- |
-| semantic objects | 18 | 18 |
-| geometric primitives | 31 | 31 |
-| mean colour error | 20 | 19.2 |
-| material parameters | 0 | 5 objects × 3 + shadow colour |
-| fitted parameters | 241 | 263 |
-| time | 12 s | 23 s |
+| | baseline | material | muzzle + mouth as one |
+| --- | --- | --- | --- |
+| semantic objects | 18 | 18 | 17 |
+| geometric primitives | 31 | 31 | 32 |
+| mean colour error | 20 | 19.2 | 18.7 |
+| fitted parameters | 241 | 263 | 241 |
+| time | 12 s | 23 s | 16 s |
+
+The separate muzzle ellipse of the second column drifted onto the dark
+jaw beside the right mouth corner (removing it made the picture better, and
+it showed without shading too, so it was geometry, not material). That
+shadow is now the head's material and the muzzle is bound to the mouth.
 
 StrokeTrace on the same picture: 116 strokes, error 15. SSR gives up pixel
 accuracy for structure: every primitive is a named part that can be moved.

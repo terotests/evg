@@ -25,6 +25,7 @@ class EvgSceneFitterTest {
         test.testListsRoundTrip(t)
         test.testMaterialFollowsTheSpine(t)
         test.testMaterialFrameAndExport(t)
+        test.testMuzzleSharesItsAnchors(t)
         t.summary()
     }
 
@@ -233,7 +234,7 @@ class EvgSceneFitterTest {
     }
 
     fn testMaterialFrameAndExport:void (t:EvgTest) {
-        def sc:EvgScene (EvgScene.parse("size 40 40\nmuzzle m - cx=20 cy=20 rx=10 ry=8 shadeA=90 shadeO=0.3 shadeS=0.2 color=#f0d0a0 shadow=#a08060\n"))
+        def sc:EvgScene (EvgScene.parse("size 40 40\nellipse m - cx=20 cy=20 rx=10 ry=8 shadeA=90 shadeO=0.3 shadeS=0.2 color=#f0d0a0 shadow=#a08060\n"))
         sc.buildAll(2.0)
         def m:EvgSceneObject (itemAt sc.objects 0)
         def s:EvgBrushStroke (itemAt m.parts 0)
@@ -242,11 +243,42 @@ class EvgSceneFitterTest {
         t.ok("bottom shaded" ((s.shadeAt(40.0 54.0)) > 0.95))
         t.eqStr("shadow colour" (s.shadeHex()) "#a08060")
         def svg:string (sc.toSvg(false))
-        t.ok("svg shade clipped to the outline" ((indexOf svg "<clipPath id=\"clip-m-pad\"") > 0))
+        t.ok("svg shade clipped to the outline" ((indexOf svg "<clipPath id=\"clip-m-fill\"") > 0))
         t.ok("svg soft shade" ((indexOf svg "feGaussianBlur") > 0))
         sc.shadeSoftStyle = false
         t.ok("drawn shade has no blur" ((indexOf (sc.toSvg(false)) "feGaussianBlur") < 0))
         t.ok("json material" ((indexOf (sc.toJson("t" "")) "\"frame\": \"ellipse\"") > 0))
         t.ok("text keeps the shadow" ((indexOf (sc.toText()) "shadow=#a08060") > 0))
+    }
+
+    ; the pad's lower edge is the mouth's upper edge, and both follow the
+    ; corners when the rig smiles
+    fn testMuzzleSharesItsAnchors:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=20 upper=1 lower=6 padH=4\n"))
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(m 1.0)
+        t.eqInt("seven parts" (array_length m.parts) 7)
+        def inside:EvgBrushStroke (itemAt m.parts (m.partIndex("inside")))
+        def pad:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        ; first five control points of both run along the same upper edge
+        def same:boolean true
+        def k:int 0
+        while (k < 5) {
+            if (((EvgSceneFitterTest.absD(((itemAt inside.px k) - (itemAt pad.px k)))) > 0.001) || ((EvgSceneFitterTest.absD(((itemAt inside.py k) - (itemAt pad.py k)))) > 0.001)) {
+                same = false
+            }
+            k = (k + 1)
+        }
+        t.ok("pad and mouth share the upper lip" same)
+        def an:[double] (EvgSceneModel.anchorsOf(m))
+        t.ok("upper lip anchor" ((EvgSceneFitterTest.absD(((itemAt an 5) - 21.0))) < 0.001))
+        t.ok("jaw anchor" ((EvgSceneFitterTest.absD(((itemAt an 7) - 27.0))) < 0.001))
+        m.put("smile" 2.0)
+        EvgSceneModel.build(m 1.0)
+        def pad2:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        t.ok("smile lifts the pad's corner too" ((EvgSceneFitterTest.absD(((itemAt pad2.py 0) - 18.0))) < 0.001))
+        m.put("open" 0.5)
+        t.ok("open scales the jaw" ((EvgSceneFitterTest.absD(((itemAt (EvgSceneModel.anchorsOf(m)) 7) - 22.0))) < 0.001))
+        t.ok("json lists the anchors" ((indexOf (sc.toJson("t" "")) "\"cornerL\": [10, 18]") > 0))
     }
 }

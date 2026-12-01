@@ -599,7 +599,7 @@ class EvgSceneFitter {
         oi = 0
         while (oi < (array_length scene.objects)) {
             def o2:EvgSceneObject (itemAt scene.objects oi)
-            if ((o2.type == "eye") || (o2.type == "nose") || (o2.type == "mouth") || (o2.type == "brow")) {
+            if ((o2.type == "eye") || (o2.type == "nose") || (o2.type == "mouth") || (o2.type == "brow") || (o2.type == "muzzle")) {
                 this.weighBox((this.boxOf(o2 (to_int (scale * 2.0)))) 3.0)
             }
             oi = (oi + 1)

@@ -79,7 +79,7 @@ for (const o of scene.objects) {
   o.keys.forEach((k, i) => (m[k] = o.vals[i]));
   base.set(o.name, m);
 }
-const eyes = byType("eye"), ears = byType("ear"), mouths = byType("mouth"), brows = byType("brow");
+const eyes = byType("eye"), ears = byType("ear"), mouths = scene.objects.filter((o) => o.type === "mouth" || o.type === "muzzle"), brows = byType("brow");
 const head = scene.objects.find((o) => o.type === "head");
 
 const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1 };
@@ -93,7 +93,7 @@ function apply() {
   for (const m of mouths) {
     const b = base.get(m.name);
     m.put("smile", state.smile);
-    m.put("lower", b.lower * state.mouth);
+    if (m.type === "muzzle") m.put("open", state.mouth); else m.put("lower", b.lower * state.mouth);
   }
   for (const e of ears) {
     // ears on the left of the head swing the other way
