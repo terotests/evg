@@ -22,6 +22,8 @@ class EvgStrokeCoverage {
     def w:int 0
     def h:int 0
     def data:buffer (buffer_alloc 0)
+    ; per pixel shade (0 lit .. 255 shadow) for a stroke with a material
+    def shade:buffer (buffer_alloc 0)
 
     Constructor () {
     }
@@ -100,6 +102,27 @@ class EvgStrokeCanvas {
     ; --- rasterising --------------------------------------------------------
 
     fn coverageOf:EvgStrokeCoverage (s:EvgBrushStroke) {
+        def cov:EvgStrokeCoverage (this.shapeCoverage(s))
+        if ((s.shadeMode > 0) && (cov.w > 0)) {
+            cov.shade = (buffer_alloc (cov.w * cov.h))
+            def y:int 0
+            while (y < cov.h) {
+                def x:int 0
+                while (x < cov.w) {
+                    def i:int ((y * cov.w) + x)
+                    if ((buffer_get cov.data i) > 0) {
+                        def f:double (s.shadeAt(((to_double (cov.x0 + x)) + 0.5) ((to_double (cov.y0 + y)) + 0.5)))
+                        buffer_set cov.shade i (to_int ((f * 255.0) + 0.5))
+                    }
+                    x = (x + 1)
+                }
+                y = (y + 1)
+            }
+        }
+        return cov
+    }
+
+    fn shapeCoverage:EvgStrokeCoverage (s:EvgBrushStroke) {
         def cov (new EvgStrokeCoverage())
         def n:int (array_length s.sx)
         if (n == 0) {
@@ -438,6 +461,10 @@ class EvgStrokeCanvas {
         def cr:double (to_double s.r)
         def cg:double (to_double s.g)
         def cb:double (to_double s.b)
+        def shaded:boolean ((buffer_length c.shade) > 0)
+        def dr2:double ((to_double s.r2) - cr)
+        def dg2:double ((to_double s.g2) - cg)
+        def db2:double ((to_double s.b2) - cb)
         def op:double (s.opacity / 255.0)
         def y:int ya
         while (y < yb) {
@@ -449,9 +476,18 @@ class EvgStrokeCanvas {
                     def a:double ((to_double v) * op)
                     def i:int ((y * w) + x)
                     def keep:double (1.0 - a)
-                    set outR i (((itemAt outR i) * keep) + (cr * a))
-                    set outG i (((itemAt outG i) * keep) + (cg * a))
-                    set outB i (((itemAt outB i) * keep) + (cb * a))
+                    def pr:double cr
+                    def pg:double cg
+                    def pb:double cb
+                    if shaded {
+                        def f:double ((to_double (buffer_get c.shade (row + (x - c.x0)))) / 255.0)
+                        pr = (cr + (dr2 * f))
+                        pg = (cg + (dg2 * f))
+                        pb = (cb + (db2 * f))
+                    }
+                    set outR i (((itemAt outR i) * keep) + (pr * a))
+                    set outG i (((itemAt outG i) * keep) + (pg * a))
+                    set outB i (((itemAt outB i) * keep) + (pb * a))
                 }
                 x = (x + 1)
             }

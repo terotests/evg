@@ -45,12 +45,36 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
    half, so a line a pixel off its edge stays a line).
 5. **Export**: scene text, program JSON, SVG, animation page.
 
+## Material
+
+Geometry describes structure, material describes appearance, the rig
+describes behaviour. The main part of a head, ellipse, muzzle or ear has a
+two-tone material: a lit colour and a shadow colour, blended by a soft step
+in the part's *own* coordinates, never in picture pixels:
+
+- closed shapes: `u, v` of the shape's ellipse frame (-1..1);
+- structural strokes: `u` along the spine (root 0 → tip 1) and `v` across it
+  (-1 at the left edge, 1 at the right, through the side widths).
+
+`shadeA` (direction in that frame, degrees), `shadeO` (where the step
+sits), `shadeS` (softness) and `shadow=#…` are the parameters. Because the
+coordinates belong to the geometry, a bent ear carries its shading with it
+and the rig needs nothing extra. The shadow is the lit colour times a
+factor (0.45..1.25): the same material in less light, not a colour of its
+own. Colours are fitted by least squares over the part's visible pixels;
+the material parameters join the fit from round 3, after the geometry.
+
+In SVG the shadow side is that half-plane of `(u, v)` mapped through the
+geometry, clipped to the outline and blurred (`shadeSoftStyle`, soft) or
+left hard-edged (drawn style); `shadeStrength` scales it.
+
 ## Object types
 
 | type | parameters | primitives |
 | --- | --- | --- |
 | `head` | cx cy rx ry top jaw tilt, sil (16 outward offsets) | closed Bézier: an ellipse whose top and jaw widths vary, then its own silhouette (cheeks, chin, asymmetry) |
-| `ellipse` | cx cy rx ry tilt, sil (12 offsets) | ellipse (muzzle, chest …) |
+| `ellipse` | cx cy rx ry tilt, sil (12 offsets) · material | ellipse (chest …) |
+| `muzzle` | cx cy rx ry top jaw tilt notch, sil (16) · material | one shape: its material carries the lit cheek pads above and the chin shadow below; nose and mouth are its children, drawn over it, so the shadow never covers the mouth |
 | `ear` | pts (spine) wl wr (half width per spine point on each side) rootRound tipRound · rig: swing | structural stroke: a closed outline around a spine, asymmetric width, shaped ends; swing bends the spine progressively |
 | `eye` | cx cy w h tilt iris pupil gazeX gazeY shine shineX shineY lid · rig: open | sclera, iris, pupil, shine (kept inside the sclera), upper lid stroke |
 | `nose` | cx cy w h top jaw tilt | rounded closed shape and its shine |
@@ -58,7 +82,7 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
 | `brow` | x0 y0 x1 y1 bend width · rig: lift | one stroke |
 | `blob` | pts | free closed shape (clothes, a scarf …) |
 | `stroke` | pts width root tip | free brush stroke (a line) |
-| `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour |
+| `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour; the fit keeps its root inside the parent, its tip outside the parent's outline, at least 2.5 px long and 1.5 px wide |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
 its children as a group in the SVG.
@@ -83,17 +107,23 @@ the viewer's left when the spine runs downward.
 
 ## Result on the 114 px dog avatar
 
-18 objects, 31 primitives, 241 fitted parameters; mean colour error 38
-(hypothesis) → 20 after fitting, about 12 s. StrokeTrace on the same picture:
-116 strokes, error 15. SSR gives up pixel accuracy for structure: every
-primitive is a named part that can be moved.
+| | baseline | with material |
+| --- | --- | --- |
+| semantic objects | 18 | 18 |
+| geometric primitives | 31 | 31 |
+| mean colour error | 20 | 19.2 |
+| material parameters | 0 | 5 objects × 3 + shadow colour |
+| fitted parameters | 241 | 263 |
+| time | 12 s | 23 s |
+
+StrokeTrace on the same picture: 116 strokes, error 15. SSR gives up pixel
+accuracy for structure: every primitive is a named part that can be moved.
 
 ## Not yet
 
 - The hypothesis is written by hand (or by an AI reading the picture); there
   is no automatic object detection.
-- No outlines or shading inside an object: each part is one flat colour
-  (the muzzle shows it: its lit top and shaded chin average to one tone).
+- One two-tone step per object; no highlights, outlines or brush texture.
 - No levels of detail yet (a coarse program first, strokes added while they
   pay for themselves).
 - Children are not stored relative to their parent, so fitting the head does

@@ -82,7 +82,7 @@ for (const o of scene.objects) {
 const eyes = byType("eye"), ears = byType("ear"), mouths = byType("mouth"), brows = byType("brow");
 const head = scene.objects.find((o) => o.type === "head");
 
-const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0 };
+const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1 };
 function apply() {
   for (const e of eyes) {
     const b = base.get(e.name);
@@ -102,6 +102,7 @@ function apply() {
   }
   for (const b of brows) b.put("lift", state.brows);
   if (head) head.put("rot", state.tilt);
+  scene.shadeStrength = state.shade;
   scene.buildAll(SCALE);
   let svg = scene.toSvg(false);
   if (structure) svg = svg.replace("</svg>", scene.structureSvg() + "</svg>");
@@ -118,6 +119,7 @@ const sliders = [
   ["ears", "Korvat", -25, 25, 0.5],
   ["brows", "Kulmat", -2, 3, 0.1],
   ["tilt", "Pään kallistus", -15, 15, 0.5],
+  ["shade", "Varjostus", 0, 1, 0.01],
 ];
 const inputs = {};
 for (const [key, label, min, max, step] of sliders) {
@@ -159,6 +161,7 @@ function blink() {
 }
 button("Räpäytä", blink);
 button("Piirrä uudelleen", () => { stage.innerHTML = scene.toSvg(true); });
+button("Piirrosmainen varjostus", (b) => { scene.shadeSoftStyle = !scene.shadeSoftStyle; b.classList.toggle("on", !scene.shadeSoftStyle); apply(); });
 button("Rakenne", (b) => { structure = !structure; stage.classList.toggle("structure", structure); b.classList.toggle("on", structure); apply(); });
 let alive = null;
 button("Elävä", (b) => {
@@ -179,7 +182,7 @@ button("Elävä", (b) => {
     alive = requestAnimationFrame(tick);
   })(t0);
 });
-button("Nollaa", () => { Object.assign(state, { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0 }); show(); apply(); });
+button("Nollaa", () => { Object.assign(state, { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1 }); show(); apply(); });
 show();
 apply();
 </script>

@@ -23,6 +23,8 @@ class EvgSceneFitterTest {
         test.testSvgNestsChildren(t)
         test.testStructuralStroke(t)
         test.testListsRoundTrip(t)
+        test.testMaterialFollowsTheSpine(t)
+        test.testMaterialFrameAndExport(t)
         t.summary()
     }
 
@@ -206,5 +208,45 @@ class EvgSceneFitterTest {
         t.eqStr("lists round trip" (again.toText()) txt)
         def hd:EvgSceneObject (sc.find("h"))
         t.eqInt("silhouette is detail" (itemAt hd.fits (hd.indexOfKey("s3"))) 2)
+    }
+
+    ; the shade is fixed to the stroke's own (u, v): bend the spine and a
+    ; point at the same (u, v) keeps its shade
+    fn testMaterialFollowsTheSpine:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ear e - pts=20,10;20,20;20,30;20,40 wl=4,6,6,3 wr=4,6,6,3 shadeA=0 shadeO=0 shadeS=0.3 shadow=#402010\n"))
+        def e:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(e 2.0)
+        def s:EvgBrushStroke (itemAt e.parts 0)
+        t.eqInt("spine frame" s.shadeMode 2)
+        ; left half lit, right half in shadow (angle 0: across, v > 0)
+        t.ok("left side lit" ((s.shadeAt((16.0 * 2.0) (25.0 * 2.0))) < 0.2))
+        t.ok("right side shaded" ((s.shadeAt((24.0 * 2.0) (25.0 * 2.0))) > 0.8))
+        def p0:[double] (s.shadePoint(0.6 0.4))
+        def f0:double (s.shadeAt((itemAt p0 0) (itemAt p0 1)))
+        e.put("swing" 35.0)
+        EvgSceneModel.build(e 2.0)
+        def s2:EvgBrushStroke (itemAt e.parts 0)
+        def p1:[double] (s2.shadePoint(0.6 0.4))
+        t.ok("the point moved with the bend" ((EvgSceneFitterTest.absD(((itemAt p1 0) - (itemAt p0 0)))) > 3.0))
+        t.ok("and kept its shade" ((EvgSceneFitterTest.absD(((s2.shadeAt((itemAt p1 0) (itemAt p1 1))) - f0))) < 0.08))
+        t.ok("band path" ((strlen (s2.shadeBandData(2.0))) > 20))
+    }
+
+    fn testMaterialFrameAndExport:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("size 40 40\nmuzzle m - cx=20 cy=20 rx=10 ry=8 shadeA=90 shadeO=0.3 shadeS=0.2 color=#f0d0a0 shadow=#a08060\n"))
+        sc.buildAll(2.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def s:EvgBrushStroke (itemAt m.parts 0)
+        t.eqInt("ellipse frame" s.shadeMode 1)
+        t.ok("top lit" ((s.shadeAt(40.0 26.0)) < 0.05))
+        t.ok("bottom shaded" ((s.shadeAt(40.0 54.0)) > 0.95))
+        t.eqStr("shadow colour" (s.shadeHex()) "#a08060")
+        def svg:string (sc.toSvg(false))
+        t.ok("svg shade clipped to the outline" ((indexOf svg "<clipPath id=\"clip-m-pad\"") > 0))
+        t.ok("svg soft shade" ((indexOf svg "feGaussianBlur") > 0))
+        sc.shadeSoftStyle = false
+        t.ok("drawn shade has no blur" ((indexOf (sc.toSvg(false)) "feGaussianBlur") < 0))
+        t.ok("json material" ((indexOf (sc.toJson("t" "")) "\"frame\": \"ellipse\"") > 0))
+        t.ok("text keeps the shadow" ((indexOf (sc.toText()) "shadow=#a08060") > 0))
     }
 }

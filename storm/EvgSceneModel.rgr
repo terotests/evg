@@ -40,6 +40,11 @@ class EvgSceneObject {
     def parts:[EvgBrushStroke]
     ; index of the first part on the fitter's canvas
     def first:int 0
+    ; material: shadow colour of the main part (shade=…), when given
+    def hasShadow:boolean false
+    def shR:int 0
+    def shG:int 0
+    def shB:int 0
 
     Constructor () {
         def k:[string]
@@ -142,6 +147,9 @@ class EvgSceneObject {
 
 class EvgScene {
     def width:int 0
+    ; SVG material style: soft (blurred) or drawn (hard edge), and strength
+    def shadeSoftStyle:boolean true
+    def shadeStrength:double 1.0
     def height:int 0
     def bgR:int 255
     def bgG:int 255
@@ -330,6 +338,9 @@ class EvgScene {
                 s = (s + " " + (itemAt o.partNames p) + "=" + (EvgBrushStroke.hexOf((itemAt o.partR p) (itemAt o.partG p) (itemAt o.partB p))))
                 p = (p + 1)
             }
+            if o.hasShadow {
+                s = (s + " shadow=" + (EvgBrushStroke.hexOf(o.shR o.shG o.shB)))
+            }
             s = (s + "\n")
             i = (i + 1)
         }
@@ -386,6 +397,13 @@ class EvgScene {
                     s = (s + ",")
                 }
                 s = (s + "\n       {\"name\": \"" + (itemAt o.partNames p) + "\", \"primitive\": \"" + (EvgSceneModel.primitiveOf(o p)) + "\", \"color\": \"" + (st.hex()) + "\"")
+                if (st.shadeMode > 0) {
+                    def frame:string "ellipse"
+                    if (st.shadeMode == 2) {
+                        frame = "spine"
+                    }
+                    s = (s + ", \"material\": {\"base\": \"" + (st.hex()) + "\", \"shadow\": \"" + (st.shadeHex()) + "\", \"frame\": \"" + frame + "\", \"angle\": " + (EvgBrushStroke.fmt(st.shadeAngle 1)) + ", \"offset\": " + (EvgBrushStroke.fmt(st.shadeOff 2)) + ", \"softness\": " + (EvgBrushStroke.fmt(st.shadeSoft 2)) + "}")
+                }
                 if st.closed {
                     s = (s + ", \"path\": \"" + (st.pathData(scale)) + "\"")
                 } {
@@ -471,6 +489,40 @@ class EvgScene {
         return (0 - 1)
     }
 
+    ; the material's shadow side: the band in the stroke's own (u, v)
+    ; coordinates, clipped to the outline, blurred when the style is soft
+    fn shadeSvg:string (st:EvgBrushStroke pid:string indent:string) {
+        def band:string (st.shadeBandData(scale))
+        if ((strlen band) == 0) {
+            return ""
+        }
+        def cid:string ("clip-" + (EvgScene.idSafe(pid)))
+        def fid:string ("blur-" + (EvgScene.idSafe(pid)))
+        def s:string (indent + "<clipPath id=\"" + cid + "\"><path d=\"" + (st.outlineData(scale)) + "\"/></clipPath>\n")
+        def filt:string ""
+        if shadeSoftStyle {
+            s = (s + indent + "<filter id=\"" + fid + "\" x=\"-50%\" y=\"-50%\" width=\"200%\" height=\"200%\"><feGaussianBlur stdDeviation=\"" + (EvgBrushStroke.fmt(((st.shadeBlur()) / scale) 2)) + "\"/></filter>\n")
+            filt = (" filter=\"url(#" + fid + ")\"")
+        }
+        s = (s + indent + "<g clip-path=\"url(#" + cid + ")\"><path id=\"" + pid + ".shade\" fill=\"" + (st.shadeHex()) + "\" opacity=\"" + (EvgBrushStroke.fmt(shadeStrength 2)) + "\"" + filt + " d=\"" + band + "\"/></g>\n")
+        return s
+    }
+
+    sfn idSafe:string (s:string) {
+        def out:string ""
+        def i:int 0
+        while (i < (strlen s)) {
+            def ch:string (substring s i (i + 1))
+            if (ch == ".") {
+                out = (out + "-")
+            } {
+                out = (out + ch)
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
     fn groupSvg:string (o:EvgSceneObject animated:boolean indent:string) {
         def z:int (this.zOf(o))
         def s:string (indent + "<g id=\"" + o.name + "\" data-type=\"" + o.type + "\"")
@@ -488,7 +540,11 @@ class EvgScene {
         def p:int 0
         while (p < (array_length o.parts)) {
             def st:EvgBrushStroke (itemAt o.parts p)
-            s = (s + indent + "  <path id=\"" + o.name + "." + (itemAt o.partNames p) + "\" fill=\"" + (st.hex()) + "\" d=\"" + (st.outlineData(scale)) + "\"/>\n")
+            def pid:string (o.name + "." + (itemAt o.partNames p))
+            s = (s + indent + "  <path id=\"" + pid + "\" fill=\"" + (st.hex()) + "\" d=\"" + (st.outlineData(scale)) + "\"/>\n")
+            if ((st.shadeMode > 0) && (shadeStrength > 0.0)) {
+                s = (s + (this.shadeSvg(st pid (indent + "  "))))
+            }
             p = (p + 1)
         }
         ; children drawn after this object, in their order
@@ -525,7 +581,25 @@ class EvgSceneModel {
             ; silhouette: outward offset of each of the 16 outline points (px),
             ; fitted after the shape itself
             EvgSceneModel.declareList(o "s" 16 0.0 1.5 2)
+            EvgSceneModel.declareShade(o 90.0 0.5 0.4)
             o.part("fill" 224 180 120)
+        }
+        if (t == "muzzle") {
+            ; one shape for the muzzle: its material carries the lit cheek
+            ; pads above and the chin shadow below; the nose and the mouth
+            ; are its children, drawn over it
+            o.param("cx" 50.0 1.0 1)
+            o.param("cy" 50.0 1.0 1)
+            o.param("rx" 15.0 1.0 1)
+            o.param("ry" 12.0 1.0 1)
+            o.param("top" 1.0 0.08 1)
+            o.param("jaw" 0.8 0.08 1)
+            o.param("tilt" 0.0 4.0 1)
+            ; dip of the upper edge between the cheek pads, px
+            o.param("notch" 0.0 0.75 1)
+            EvgSceneModel.declareList(o "s" 16 0.0 1.0 2)
+            EvgSceneModel.declareShade(o 90.0 0.35 0.3)
+            o.part("pad" 236 200 150)
         }
         if (t == "ellipse") {
             o.param("cx" 50.0 1.5 1)
@@ -534,6 +608,7 @@ class EvgSceneModel {
             o.param("ry" 10.0 1.0 1)
             o.param("tilt" 0.0 5.0 1)
             EvgSceneModel.declareList(o "s" 12 0.0 1.0 2)
+            EvgSceneModel.declareShade(o 90.0 0.4 0.4)
             o.part("fill" 224 180 120)
         }
         if (t == "ear") {
@@ -544,6 +619,8 @@ class EvgSceneModel {
             o.param("tipRound" 0.6 0.1 1)
             ; rig: the spine bends progressively from the root, degrees
             o.param("swing" 0.0 0.0 0)
+            ; shade across the flap by default (the side under the head)
+            EvgSceneModel.declareShade(o 0.0 0.3 0.4)
             o.part("flap" 200 140 80)
         }
         if (t == "eye") {
@@ -687,6 +764,14 @@ class EvgSceneModel {
             }
             return
         }
+        if ((key == "shadow") && ((indexOf val "#") == 0)) {
+            def sc0:[int] (EvgSceneModel.parseHex(val))
+            o.hasShadow = true
+            o.shR = (itemAt sc0 0)
+            o.shG = (itemAt sc0 1)
+            o.shB = (itemAt sc0 2)
+            return
+        }
         if ((indexOf val "#") == 0) {
             def c:[int] (EvgSceneModel.parseHex(val))
             def pk:string key
@@ -703,6 +788,13 @@ class EvgSceneModel {
         } {
             o.param(key v 1.0 1)
         }
+    }
+
+    ; material parameters, fitted last (fits = 3)
+    sfn declareShade:void (o:EvgSceneObject angle:double off:double soft:double) {
+        o.param("shadeA" angle 20.0 3)
+        o.param("shadeO" off 0.12 3)
+        o.param("shadeS" soft 0.1 3)
     }
 
     ; indexed parameters <prefix>0, <prefix>1 …
@@ -879,6 +971,18 @@ class EvgSceneModel {
     sfn build:void (o:EvgSceneObject sc:double) {
         clear o.parts
         def t:string o.type
+        if (t == "muzzle") {
+            def off:[double] (EvgSceneModel.listOf(o "s"))
+            ; the notch pulls the top point (k = 12 of 16) and its neighbours in
+            def nt:double (o.get("notch"))
+            while ((array_length off) < 16) {
+                push off 0.0
+            }
+            set off 12 ((itemAt off 12) - nt)
+            set off 11 ((itemAt off 11) - (nt * 0.4))
+            set off 13 ((itemAt off 13) - (nt * 0.4))
+            push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) off 16 sc))
+        }
         if (t == "head") {
             push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) (EvgSceneModel.listOf(o "s")) 16 sc))
         }
@@ -914,6 +1018,9 @@ class EvgSceneModel {
                 s.g = (itemAt o.partG i)
                 s.b = (itemAt o.partB i)
             }
+            if ((i == 0) && (o.has("shadeA"))) {
+                EvgSceneModel.applyMaterial(o s sc)
+            }
             s.id = (o.name + "." + (itemAt o.partNames i))
             s.section = o.name
             s.kind = "fill"
@@ -922,6 +1029,37 @@ class EvgSceneModel {
             }
             i = (i + 1)
         }
+    }
+
+    ; the main part's material: shade frame from the object's own geometry
+    sfn applyMaterial:void (o:EvgSceneObject s:EvgBrushStroke sc:double) {
+        s.shadeAngle = (o.get("shadeA"))
+        s.shadeOff = (o.get("shadeO"))
+        s.shadeSoft = (o.get("shadeS"))
+        if o.hasShadow {
+            s.r2 = o.shR
+            s.g2 = o.shG
+            s.b2 = o.shB
+        } {
+            s.r2 = s.r
+            s.g2 = s.g
+            s.b2 = s.b
+        }
+        if (o.type == "ear") {
+            ; spine arrays are set by buildEar
+            s.shadeMode = 2
+            return
+        }
+        s.shadeMode = 1
+        def t:double (EvgSceneModel.rad((o.get("tilt"))))
+        def rx:double ((o.get("rx")) * sc)
+        def ry:double ((o.get("ry")) * sc)
+        s.fox = ((o.get("cx")) * sc)
+        s.foy = ((o.get("cy")) * sc)
+        s.fax = (rx * (cos t))
+        s.fay = (rx * (sin t))
+        s.fbx = (0.0 - (ry * (sin t)))
+        s.fby = (ry * (cos t))
     }
 
     sfn rad:double (deg:double) {
@@ -1076,6 +1214,35 @@ class EvgSceneModel {
         }
         def wl:[double] (EvgSceneModel.listOf(o "l"))
         def wr:[double] (EvgSceneModel.listOf(o "r"))
+        ; the material's coordinates: spine samples every ~2 working px
+        def stepS:int (to_int ((2.0 / sc) / 0.25))
+        if (stepS < 1) {
+            stepS = 1
+        }
+        def js:int 0
+        while (js < m) {
+            def ja2:int (EvgSceneModel.clampIdx((js - 2) m))
+            def jb2:int (EvgSceneModel.clampIdx((js + 2) m))
+            def gx:double ((itemAt sp.sx jb2) - (itemAt sp.sx ja2))
+            def gy:double ((itemAt sp.sy jb2) - (itemAt sp.sy ja2))
+            def gl:double (sqrt ((gx * gx) + (gy * gy)))
+            if (gl < 0.0001) {
+                gl = 0.0001
+            }
+            def u0:double (itemAt sp.st js)
+            push s.spx ((itemAt sp.sx js) * sc)
+            push s.spy ((itemAt sp.sy js) * sc)
+            push s.snx ((0.0 - gy) / gl)
+            push s.sny (gx / gl)
+            push s.spl ((EvgSceneModel.nonNeg((EvgSceneModel.listAt(wl u0)))) * sc)
+            push s.spr ((EvgSceneModel.nonNeg((EvgSceneModel.listAt(wr u0)))) * sc)
+            push s.spu u0
+            if ((js < (m - 1)) && ((js + stepS) > (m - 1))) {
+                js = (m - 1)
+            } {
+                js = (js + stepS)
+            }
+        }
         def K:int 10
         def lx:[double]
         def ly:[double]
@@ -1145,6 +1312,16 @@ class EvgSceneModel {
         s.addPoint(((bx - ((tx0 * half0) * rr)) * sc) ((by - ((ty0 * half0) * rr)) * sc))
         s.resample(1.0)
         push o.parts s
+    }
+
+    sfn clampIdx:int (j:int m:int) {
+        if (j < 0) {
+            return 0
+        }
+        if (j > (m - 1)) {
+            return (m - 1)
+        }
+        return j
     }
 
     sfn nonNeg:double (v:double) {
