@@ -10,8 +10,10 @@ search and the rig are not tuned to one picture:
 | `bird` | profile, soft gradients, no outlines |
 | `frog` | bold flat shapes, eyes in sockets on top of the head |
 
-The PNGs are the SVGs rendered at 114 × 114 px. Run one:
+The fitter reads PNG; render an SVG at 114 × 114 px first (the repository
+does not keep PNGs), for example with Playwright:
 
 ```
-npm run storm:scene -- storm/ssr/fixtures/cat.png storm/ssr/fixtures/cat.scene /tmp/cat --name cat
+node -e "const {chromium}=require('playwright');(async()=>{const b=await chromium.launch();const p=await b.newPage({viewport:{width:114,height:114}});await p.goto('file://'+require('path').resolve('storm/ssr/fixtures/cat.svg'));await p.screenshot({path:'/tmp/cat.png'});await b.close()})()"
+npm run storm:scene -- /tmp/cat.png storm/ssr/fixtures/cat.scene /tmp/cat --name cat
 ```
