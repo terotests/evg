@@ -134,30 +134,82 @@ class EvgSceneFitter {
     }
 
     ; the paper is the mean colour of the picture's border
+    ; The paper: the commonest colour on the border (a figure cut off by the
+    ; frame, such as shoulders at the bottom, must not tint it). Border
+    ; pixels are binned 16 levels per channel; the paper is the mean of the
+    ; pixels within 24 levels of the fullest bin's mean.
     fn paperFromBorder:void () {
-        def sr:double 0.0
-        def sg:double 0.0
-        def sb:double 0.0
-        def n:double 0.0
+        def bins:[int] (EvgStrokeTracer.zerosI(4096))
+        def idx:[int]
         def y:int 0
         while (y < h) {
             def x:int 0
             while (x < w) {
                 if ((x < 2) || (y < 2) || (x >= (w - 2)) || (y >= (h - 2))) {
                     def i:int ((y * w) + x)
-                    sr = (sr + (itemAt tr i))
-                    sg = (sg + (itemAt tg i))
-                    sb = (sb + (itemAt tb i))
-                    n = (n + 1.0)
+                    push idx i
+                    def bi:int ((((EvgSceneFitter.clampI((to_int ((itemAt tr i) / 16.0)) 0 15)) * 256) + ((EvgSceneFitter.clampI((to_int ((itemAt tg i) / 16.0)) 0 15)) * 16)) + (EvgSceneFitter.clampI((to_int ((itemAt tb i) / 16.0)) 0 15)))
+                    set bins bi ((itemAt bins bi) + 1)
                 }
                 x = (x + 1)
             }
             y = (y + 1)
         }
-        if (n > 0.0) {
-            scene.bgR = (EvgStrokeTracer.clampByte((sr / n)))
-            scene.bgG = (EvgStrokeTracer.clampByte((sg / n)))
-            scene.bgB = (EvgStrokeTracer.clampByte((sb / n)))
+        if ((array_length idx) == 0) {
+            return
+        }
+        def best:int 0
+        def k:int 0
+        while (k < 4096) {
+            if ((itemAt bins k) > (itemAt bins best)) {
+                best = k
+            }
+            k = (k + 1)
+        }
+        ; the fullest bin's mean, then everything near it
+        def cr:double 0.0
+        def cg:double 0.0
+        def cb:double 0.0
+        def cn:double 0.0
+        def pass:int 0
+        while (pass < 2) {
+            def sr:double 0.0
+            def sg:double 0.0
+            def sb:double 0.0
+            def n:double 0.0
+            def j:int 0
+            while (j < (array_length idx)) {
+                def i2:int (itemAt idx j)
+                def r:double (itemAt tr i2)
+                def g:double (itemAt tg i2)
+                def b:double (itemAt tb i2)
+                def take:boolean false
+                if (pass == 0) {
+                    def bi2:int ((((EvgSceneFitter.clampI((to_int (r / 16.0)) 0 15)) * 256) + ((EvgSceneFitter.clampI((to_int (g / 16.0)) 0 15)) * 16)) + (EvgSceneFitter.clampI((to_int (b / 16.0)) 0 15)))
+                    take = (bi2 == best)
+                } {
+                    take = (((EvgSceneFitter.absD((r - cr))) <= 24.0) && (((EvgSceneFitter.absD((g - cg))) <= 24.0) && ((EvgSceneFitter.absD((b - cb))) <= 24.0)))
+                }
+                if take {
+                    sr = (sr + r)
+                    sg = (sg + g)
+                    sb = (sb + b)
+                    n = (n + 1.0)
+                }
+                j = (j + 1)
+            }
+            if (n > 0.0) {
+                cr = (sr / n)
+                cg = (sg / n)
+                cb = (sb / n)
+                cn = n
+            }
+            pass = (pass + 1)
+        }
+        if (cn > 0.0) {
+            scene.bgR = (EvgStrokeTracer.clampByte(cr))
+            scene.bgG = (EvgStrokeTracer.clampByte(cg))
+            scene.bgB = (EvgStrokeTracer.clampByte(cb))
         }
     }
 
