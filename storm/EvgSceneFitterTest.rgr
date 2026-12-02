@@ -34,6 +34,10 @@ class EvgSceneFitterTest {
         test.testSpineTypes(t)
         test.testSkewKeepsThePadOnTheLip(t)
         test.testRigChecks(t)
+        test.testOverlapFindsTheSameEdge(t)
+        test.testShutEyeHidesItsInside(t)
+        test.testRemovedLineLeavesTheScene(t)
+        test.testSimplifyMergesADoubledLine(t)
         t.summary()
     }
 
@@ -409,5 +413,99 @@ class EvgSceneFitterTest {
         def rig:EvgSceneRig (EvgSceneRig.run(sc))
         t.eqInt("all six animation checks pass" (rig.passed()) 6)
         t.ok("report as json" ((indexOf (rig.toJson()) "\"test\": \"lines\", \"pass\": true") > 0))
+    }
+
+    ; two strokes along one edge overlap, a stroke beside it does not
+    fn testOverlapFindsTheSameEdge:void (t:EvgTest) {
+        def text:string "ellipse h - cx=30 cy=30 rx=25 ry=25\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4 width=1.5\nsline b h pts=-0.38,-0.42;0.02,-0.02;0.3,0.28 width=1.5\nsline c h pts=-0.4,0.3;-0.1,0.6;0.2,0.9 width=1.5\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.scale = 1.0
+        sc.buildAll(1.0)
+        t.eqInt("three line strokes" (sc.strokeCount()) 3)
+        t.eqInt("one doubled edge" (sc.overlapPairs()) 1)
+        def ao:EvgSceneObject (sc.find("a"))
+        def a:EvgBrushStroke (itemAt ao.parts 0)
+        def co:EvgSceneObject (sc.find("c"))
+        def c:EvgBrushStroke (itemAt co.parts 0)
+        t.ok("a stroke beside it is not the same edge" ((sc.strokeOverlap(a c)) < 0.5))
+        t.ok("overlaps also counted in the rig's poses" ((sc.overlapsInPoses()) >= 1))
+    }
+
+    ; a shut eye paints its lid only: no sclera, iris, pupil, shine, and no
+    ; line drawn inside the opening (a crease outside stays)
+    fn testShutEyeHidesItsInside:void (t:EvgTest) {
+        def text:string "eye e - cx=20 cy=20 w=5 h=3\nsline inner e pts=-0.5,0.2;0,0.4;0.5,0.2\nsline crease e pts=-1,-1.6;0,-1.9;1,-1.6\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.setParam("e" "open" 0.0)
+        sc.buildAll(1.0)
+        def e:EvgSceneObject (sc.find("e"))
+        def any:boolean false
+        def k:int 0
+        while (k < 4) {
+            def st:EvgBrushStroke (itemAt e.parts k)
+            if st.alive {
+                any = true
+            }
+            k = (k + 1)
+        }
+        t.ok("nothing of the eye under the lid" (any == false))
+        def lid:EvgBrushStroke (itemAt e.parts 4)
+        t.ok("the lid is the shut eye" lid.alive)
+        def innero:EvgSceneObject (sc.find("inner"))
+        def inner:EvgBrushStroke (itemAt innero.parts 0)
+        def creaseo:EvgSceneObject (sc.find("crease"))
+        def crease:EvgBrushStroke (itemAt creaseo.parts 0)
+        t.ok("a line inside the opening goes" (inner.alive == false))
+        t.ok("a crease outside stays" crease.alive)
+        t.ok("svg leaves the iris out" ((indexOf (sc.toSvg(false)) "id=\"e.iris\"") < 0))
+        sc.setParam("e" "open" 0.5)
+        sc.buildAll(1.0)
+        def ir:EvgBrushStroke (itemAt e.parts 1)
+        t.ok("a half-open eye shows its iris" ir.alive)
+    }
+
+    ; a line merged into another leaves the program
+    fn testRemovedLineLeavesTheScene:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ellipse h - cx=30 cy=30 rx=25 ry=25\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4\n"))
+        sc.buildAll(1.0)
+        def a:EvgSceneObject (sc.find("a"))
+        a.removed = true
+        t.ok("text skips a removed line" ((indexOf (sc.toText()) "sline a") < 0))
+        t.eqInt("not counted" (sc.strokeCount()) 0)
+        sc.compact()
+        t.eqInt("compact drops it" (array_length sc.objects) 1)
+    }
+
+    ; the same dark line drawn twice becomes one stroke
+    fn testSimplifyMergesADoubledLine:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(60 60)
+        def y:int 0
+        while (y < 60) {
+            def x:int 0
+            while (x < 60) {
+                def dx:int (x - 30)
+                def dy:int (y - 30)
+                if (((dx * dx) + (dy * dy)) <= 600) {
+                    img.setPixelRGB(x y 224 192 144)
+                    def d:int (x - y)
+                    if ((d >= (0 - 1)) && (d <= 1) && (x >= 20) && (x <= 40)) {
+                        img.setPixelRGB(x y 60 40 30)
+                    }
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def text:string "ellipse h - cx=30 cy=30 rx=24.5 ry=24.5 color=#e0c090\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4 width=2 line=#3c281e\nsline b h pts=-0.38,-0.42;0.02,-0.02;0.42,0.38 width=2 line=#3c281e\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 2))
+        f.rounds = 2
+        f.searchLinesOn = false
+        f.fit()
+        t.ok("the doubled edge was merged" (f.merged >= 1))
+        t.eqInt("one line stroke left" (sc.strokeCount()) 1)
+        t.eqInt("no overlap left" (sc.overlapPairs()) 0)
+        t.ok("simplify reports before and after" ((indexOf (f.simplifyJson()) "\"strokes\": [2, 1]") > 0))
     }
 }

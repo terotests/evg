@@ -260,6 +260,27 @@ class EvgSceneRig {
                     }
                     k = (k + 1)
                 }
+                ; the lids cover the eye: nothing of it is painted
+                def pk:int 0
+                while (pk < 4) {
+                    def ps:EvgBrushStroke (itemAt o.parts pk)
+                    if ps.alive {
+                        c.fail((o.name + " shows " + (itemAt o.partNames pk) + " when shut"))
+                    }
+                    pk = (pk + 1)
+                }
+                ; and no line drawn inside the opening
+                def li:int 0
+                while (li < (array_length scene.objects)) {
+                    def ln:EvgSceneObject (itemAt scene.objects li)
+                    if ((ln.type == "sline") && ((ln.parent == o.name) && ((array_length ln.parts) > 0))) {
+                        def ls:EvgBrushStroke (itemAt ln.parts 0)
+                        if (ls.alive && (EvgSceneModel.mostlyInside(ln))) {
+                            c.fail((ln.name + " shows inside " + o.name + " when shut"))
+                        }
+                    }
+                    li = (li + 1)
+                }
                 def slit:double ((vmax - vmin) / ((o.get("h")) * 2.0))
                 c.note(slit)
                 if (slit > 0.1) {

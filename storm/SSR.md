@@ -50,8 +50,9 @@ structural line search off, `--rounds`, `--reach`, `--scale`.
    half, so a line a pixel off its edge stays a line).
 5. **Structural lines** (round 2 and three rounds before the end): object
    by object, see below.
-6. **Mouth, then order**: two fine passes over the mouth alone, then every
-   painted part is ranked into the progressive order.
+6. **Mouth, simplification, order**: two fine passes over the mouth alone,
+   the structural simplification (below), then every painted part is
+   ranked into the progressive order.
 7. **Export**: scene text, program JSON, SVG, animation page, and the
    animation tests (`EvgSceneRig.rgr`) run on the fitted rig.
 
@@ -127,6 +128,57 @@ anchors, the rig and the lines on it use it, but it is not drawn (SVG
 view). The mouth's upper-lip pad and chin line are optional fills: in
 round 5 each one that does not earn `primCost` becomes structural only.
 
+## Structural simplification
+
+After the fit, before the parts are ranked, up to three passes of:
+
+1. **Merge doubled edges.** Two painted open strokes describe the same
+   edge when at least half of the shorter one runs within half their
+   widths plus a pixel of the other, in the same direction (|cos| > 0.85):
+   `EvgScene.strokeOverlap`, `overlapPairs`. Overlaps are also counted in
+   the rig's poses (rest, mouth open and smiling with the eyes shut, spines
+   swung ±20°: `overlapsInPoses`). For each pair, in order:
+   - the shorter stroke (a searched line before a built-in one) goes and
+     the other is refitted, then the same the other way round;
+   - else a **join**: the searched line of the pair is rebuilt along both
+     strokes (centre line = mean of the two strokes' samples over their
+     common axis, width of the wider, both ends tapered, colour weighted by
+     ink) and refitted: one stroke of varying width. A built-in partner
+     stays as structure only, and the joined line moves into its frame if
+     that frame holds the points (a mouth's frame folds at the corners; then
+     the line keeps its own owner).
+2. **Drop.** Optional fills first, then open lines (brows and eyes' lids
+   carry expressions and stay). What is left of the object is refitted
+   before judging (a hidden pad lets the opening rise to the lip line).
+3. **Smooth.** One Laplacian step (½ self, ¼ each neighbour) on every
+   silhouette offset list, width profile and line polygon; spine types must
+   stay fold-free across the rig.
+
+A step stays when the animation tests still pass, the pose overlaps do not
+grow, and the weighted error grows by at most:
+
+| step | allowance |
+| --- | --- |
+| drop | one primitive (`primCost`) |
+| merge, join | `structureAllow` (12) + overlap share primitives |
+| drop a compromise fill | `structureAllow` primitives |
+| smooth | a quarter primitive (with the kink cost) |
+
+A **compromise fill** is an optional fill that is not clearly right on its
+own area: on at least a third of the pixels where it is the top layer, the
+picture is as good or better without it. It is a band of in-between colour
+over an edge (the dog's pad between the fur and the dark mouth: a
+moustache), not a region. It becomes structure only (`hide=`): its geometry
+stays in the rig, the mouth's anchors still use it.
+
+The mouth itself: the lip runs corner to corner with its curl clamped to
+±0.8, the pad's top is one arc (heights 0.72, 0.93, 1, 0.93, 0.72 of
+`padH`) with the dip under the nose at most a quarter of `padH`.
+
+The JSON `simplify` holds strokes, control points, error and overlaps
+(rest and poses) as `[before, after]` and the steps taken; `--simplify 0`
+turns it off.
+
 ## Detail levels and the primitive budget
 
 Every part has a level: 0 big shapes (head, ellipse, blob, ear-like), 1
@@ -146,7 +198,7 @@ must stay true; the CLI prints the result and writes it to the JSON
 
 | test | checks |
 | --- | --- |
-| blink | each eye closes to a slit (< 10 % of its height) and opens back to the same drawing |
+| blink | each eye closes to a slit (< 10 % of its height), paints only its lid when shut (no sclera, iris, pupil, shine or line inside the opening) and opens back to the same drawing |
 | gaze | iris and pupil inside the opening at every gaze extreme, open and half shut |
 | mouth | for open 0.05–1.5 and smile -2–4: the opening's corners are the anchors, the tongue stays in the opening, the cheek lines start at the corners, the pad's lower edge is the mouth's upper edge |
 | ears | every ear-like object swung ±25°: the root stays, every `(u, v)` point of the flap maps back to itself (the material moves with it) |
@@ -247,6 +299,31 @@ The same algorithm, unchanged, on three synthetic characters
 The cat showed what the dog could not: an outline style needs the contour
 as a structural line (without it the cat stopped at 21.9). The frog gets
 none, because a soft edge between two colours is not ink.
+
+### Structural simplification (2026-12-02)
+
+Counted with the same model on the 7a8cdde result and the new one (lines =
+painted open strokes; overlaps at rest / in the rig's poses):
+
+| | painted primitives | line strokes | control points | overlaps | mean error | animation |
+| --- | --- | --- | --- | --- | --- | --- |
+| dog before | 44 | 23 | 347 | 6 / 25 | 18.41 | 6/6 |
+| dog after | 33 | 13 | 301 | 0 / 0 | 18.80 | 6/6 |
+| cat before | 36 | 11 | 457 | 0 / 0 | 18.01 | 6/6 |
+| cat after | 34 | 9 | 451 | 0 / 2 | 18.11 | 6/6 |
+| bird before | 16 | 2 | 237 | 0 / 0 | 5.40 | 6/6 |
+| bird after | 16 | 2 | 237 | 0 / 0 | 5.37 | 6/6 |
+| frog before | 24 | 5 | 273 | 0 / 0 | 5.54 | 6/6 |
+| frog after | 22 | 3 | 267 | 0 / 0 | 5.52 | 6/6 |
+
+The dog's left mouth corner had four lines (the cheek line, two head folds
+and a corner stub); it is one tapered stroke now. Its pad is a compromise
+fill and is structure only; the lip line survives and the mouth no longer
+reads as a moustache. The frog's mouth lip absorbed both cheek lines; the
+cat's lip absorbed one and the other went. A searched line may no longer
+lie inside an eye's opening (the iris moves with the gaze, the line would
+not), and iris, pupil and shine stay inside the opening's 12-gon, so the
+closing lid covers them.
 
 ## Not yet
 

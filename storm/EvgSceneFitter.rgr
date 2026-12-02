@@ -18,6 +18,7 @@
 ; ==============================================================================
 
 Import "EvgSceneModel.rgr"
+Import "EvgSceneRig.rgr"
 Import "EvgStrokeCanvas.rgr"
 Import "EvgStrokeTracer.rgr"
 
@@ -63,6 +64,24 @@ class EvgSceneFitter {
     def hiddenParts:[string]
     def lodBudgets:[int]
     def lodErrors:[double]
+    ; structural simplification
+    def simplifyOn:boolean true
+    def merged:int 0
+    def dropped:int 0
+    def smoothed:int 0
+    def simplifyLog:[string]
+    def strokesBefore:int 0
+    def controlBefore:int 0
+    def errorBefore:double 0.0
+    def errorAfter:double 0.0
+    ; a structural clean-up (two lines into one, a compromise fill hidden)
+    ; may cost the picture up to this many primitives' worth
+    def structureAllow:double 12.0
+    def lastDE:double 0.0
+    def overlapsBefore:int 0
+    def poseOverlapsBefore:int 0
+    def overlapsAfter:int 0
+    def poseOverlapsAfter:int 0
 
     Constructor () {
         def a:[double]
@@ -89,6 +108,8 @@ class EvgSceneFitter {
         lodBudgets = lb
         def le:[double]
         lodErrors = le
+        def sl:[string]
+        simplifyLog = sl
     }
 
     sfn create:EvgSceneFitter (img:ImageBuffer sc:EvgScene scale:int) {
@@ -821,6 +842,13 @@ class EvgSceneFitter {
         return ((((itemAt canvas.outR i) + (itemAt canvas.outG i)) + (itemAt canvas.outB i)) / 3.0)
     }
 
+    sfn maxD:double (a:double b:double) {
+        if (a > b) {
+            return a
+        }
+        return b
+    }
+
     sfn minD:double (a:double b:double) {
         if (a < b) {
             return a
@@ -964,6 +992,9 @@ class EvgSceneFitter {
             mi = (mi + 1)
         }
         this.refitColours()
+        if simplifyOn {
+            this.simplify()
+        }
         canvas.useWeights = false
         this.rankParts()
         if (budget > 0) {
@@ -1514,6 +1545,11 @@ class EvgSceneFitter {
             ln.param(("p" + (to_string m0) + "y") (itemAt lv m0) 1.0 1)
             m0 = (m0 + 1)
         }
+        ; inside an eye's opening the iris moves with the gaze and a line
+        ; there would not: the eye's own parts draw it
+        if ((o.type == "eye") && (EvgSceneModel.mostlyInside(ln))) {
+            return false
+        }
         EvgSceneModel.lineSteps(ln o)
         ln.put("width" 1.0)
         ; colour: the darkest third along the ridge
@@ -1605,6 +1641,738 @@ class EvgSceneFitter {
             r = (r + 1)
         }
         set used q 1
+    }
+
+    ; ----------------------------------------------------------------------
+    ; structural simplification
+    ; ----------------------------------------------------------------------
+    ;
+    ; After the fit, the drawing is made as simple as the picture allows:
+    ;   1. lines that draw the same edge are merged into one stroke (the
+    ;      shorter one goes, the other is refitted, width and taper too);
+    ;   2. every line and optional fill is tried without paint;
+    ;   3. outlines, width profiles and lines are tried smoothed.
+    ; A step stays when the picture loses less than what it saves
+    ; (primCost per primitive, a quarter of it for a smoothing), the
+    ; animation tests still pass, and the lines overlap no more than before
+    ; at rest or in the rig's poses.
+
+    fn simplify:void () {
+        canvas.renderAll()
+        strokesBefore = (scene.strokeCount())
+        controlBefore = (scene.controlPoints())
+        errorBefore = (this.meanError((this.plainError())))
+        overlapsBefore = (scene.overlapPairs())
+        poseOverlapsBefore = (scene.overlapsInPoses())
+        def pass:int 0
+        def changed:boolean true
+        while (changed && (pass < 3)) {
+            changed = false
+            if (this.mergeLines()) {
+                changed = true
+            }
+            if (this.dropParts()) {
+                changed = true
+            }
+            if (this.smoothShapes()) {
+                changed = true
+            }
+            pass = (pass + 1)
+        }
+        this.refitColours()
+        canvas.renderAll()
+        errorAfter = (this.meanError((this.plainError())))
+        overlapsAfter = (scene.overlapPairs())
+        poseOverlapsAfter = (scene.overlapsInPoses())
+    }
+
+    ; squared colour error of one working pixel
+    fn pixelError:double (q:int) {
+        def dr:double ((itemAt canvas.outR q) - (itemAt tr q))
+        def dg:double ((itemAt canvas.outG q) - (itemAt tg q))
+        def db:double ((itemAt canvas.outB q) - (itemAt tb q))
+        return (((dr * dr) + (dg * dg)) + (db * db))
+    }
+
+    fn plainError:double () {
+        def wasW:boolean canvas.useWeights
+        canvas.useWeights = false
+        def e:double (canvas.totalError())
+        canvas.useWeights = wasW
+        return e
+    }
+
+    fn weightedError:double () {
+        def wasW:boolean canvas.useWeights
+        canvas.useWeights = true
+        def e:double (canvas.totalError())
+        canvas.useWeights = wasW
+        return e
+    }
+
+    ; the structural checks a step must keep: animation tests, overlaps
+    fn rigPassed:int () {
+        def cp:EvgScene (EvgScene.parse((scene.toText())))
+        cp.scale = scale
+        def r:EvgSceneRig (EvgSceneRig.run(cp))
+        return (r.passed())
+    }
+
+    fn snapshotVals:[double] (o:EvgSceneObject) {
+        def out:[double]
+        def k:int 0
+        while (k < (array_length o.vals)) {
+            push out (itemAt o.vals k)
+            k = (k + 1)
+        }
+        return out
+    }
+
+    fn restoreVals:void (o:EvgSceneObject v:[double]) {
+        def k:int 0
+        while (k < (array_length v)) {
+            set o.vals k (itemAt v k)
+            k = (k + 1)
+        }
+        this.rebuild(o)
+    }
+
+    ; the object that owns a canvas stroke index
+    fn ownerOfStroke:int (idx:int) {
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            if ((idx >= o.first) && (idx < (o.first + (array_length o.parts)))) {
+                return oi
+            }
+            oi = (oi + 1)
+        }
+        return (0 - 1)
+    }
+
+    ; hide part p of o (structural-only; a searched line is removed whole)
+    fn dropPart:void (o:EvgSceneObject p:int) {
+        set o.hidden p 1
+        def st:EvgBrushStroke (itemAt o.parts p)
+        st.alive = false
+        if (o.type == "sline") {
+            o.removed = true
+        }
+    }
+
+    fn undropPart:void (o:EvgSceneObject p:int) {
+        set o.hidden p 0
+        def st:EvgBrushStroke (itemAt o.parts p)
+        st.alive = true
+        o.removed = false
+    }
+
+    ; Two lines drawing the same edge become one: the shorter goes (a
+    ; searched line before a built-in one), the other is refitted.
+    fn mergeLines:boolean () {
+        def any:boolean false
+        def refs:[int] (scene.lineRefs())
+        def i:int 0
+        while (i < (array_length refs)) {
+            def j:int (i + 1)
+            while (j < (array_length refs)) {
+                def ra:int (itemAt refs i)
+                def rb:int (itemAt refs j)
+                def oa:EvgSceneObject (itemAt scene.objects (to_int (ra / 1000)))
+                def ob:EvgSceneObject (itemAt scene.objects (to_int (rb / 1000)))
+                def pa:int (ra % 1000)
+                def pb:int (rb % 1000)
+                def sa:EvgBrushStroke (itemAt oa.parts pa)
+                def sb:EvgBrushStroke (itemAt ob.parts pb)
+                if (((oa.removed == false) && (ob.removed == false)) && (sa.alive && sb.alive)) {
+                    if ((scene.strokeOverlap(sa sb)) >= 0.5) {
+                        ; which one goes: a searched line before a built-in
+                        ; one, then the shorter
+                        def goA:boolean (sa.length < sb.length)
+                        if ((oa.type == "sline") && (ob.type != "sline")) {
+                            goA = true
+                        }
+                        if ((ob.type == "sline") && (oa.type != "sline")) {
+                            goA = false
+                        }
+                        def go:EvgSceneObject ob
+                        def gp:int pb
+                        def keep:EvgSceneObject oa
+                        def kp:int pa
+                        def kn:string ((oa.name + ".") + (itemAt oa.partNames pa))
+                        def gn:string ((ob.name + ".") + (itemAt ob.partNames pb))
+                        if goA {
+                            go = oa
+                            gp = pa
+                            keep = ob
+                            kp = pb
+                            kn = ((ob.name + ".") + (itemAt ob.partNames pb))
+                            gn = ((oa.name + ".") + (itemAt oa.partNames pa))
+                        }
+                        def ov:double (scene.strokeOverlap(sa sb))
+                        if (this.tryMerge(go gp keep ov)) {
+                            push simplifyLog ("merge " + gn + " into " + kn)
+                            merged = (merged + 1)
+                            any = true
+                        } {
+                            ; the other way round: the second line takes the
+                            ; edge, the first stays as structure only
+                            if (this.tryMerge(keep kp go ov)) {
+                                push simplifyLog ("merge " + kn + " into " + gn)
+                                merged = (merged + 1)
+                                any = true
+                            } {
+                                ; one stroke along both: a searched line takes
+                                ; the whole edge, the other stays structure
+                                def joined:boolean false
+                                if (oa.type == "sline") {
+                                    joined = (this.tryJoin(oa ob pb ov))
+                                }
+                                if ((joined == false) && (ob.type == "sline")) {
+                                    joined = (this.tryJoin(ob oa pa ov))
+                                }
+                                if joined {
+                                    push simplifyLog ("join " + gn + " and " + kn + " dE " + (EvgBrushStroke.fmt(lastDE 1)))
+                                    merged = (merged + 1)
+                                    any = true
+                                }
+                            }
+                        }
+                    }
+                }
+                j = (j + 1)
+            }
+            i = (i + 1)
+        }
+        return any
+    }
+
+    ; world (source px) to the uv frame of par: Newton steps on mapUV
+    fn invertUV:[double] (par:EvgSceneObject x:double y:double u0:double v0:double) {
+        def u:double u0
+        def v:double v0
+        def it:int 0
+        def hh:double 0.001
+        while (it < 30) {
+            def m:[double] (EvgSceneModel.mapUV(par u v scale))
+            def mu:[double] (EvgSceneModel.mapUV(par (u + hh) v scale))
+            def mv:[double] (EvgSceneModel.mapUV(par u (v + hh) scale))
+            def fx:double ((itemAt m 0) - x)
+            def fy:double ((itemAt m 1) - y)
+            def a:double (((itemAt mu 0) - (itemAt m 0)) / hh)
+            def c:double (((itemAt mu 1) - (itemAt m 1)) / hh)
+            def b:double (((itemAt mv 0) - (itemAt m 0)) / hh)
+            def d:double (((itemAt mv 1) - (itemAt m 1)) / hh)
+            def det:double ((a * d) - (b * c))
+            if ((EvgSceneFitter.absD(det)) < 0.0000001) {
+                it = 30
+            } {
+                def du:double (((d * fx) - (b * fy)) / det)
+                def dv:double (((a * fy) - (c * fx)) / det)
+                u = (u - (EvgSceneFitter.clampD(du (0.0 - 0.5) 0.5)))
+                v = (v - (EvgSceneFitter.clampD(dv (0.0 - 0.5) 0.5)))
+                it = (it + 1)
+            }
+        }
+        def out:[double]
+        push out u
+        push out v
+        return out
+    }
+
+    ; uv of the points in par's frame, empty when one does not map back
+    ; within half a pixel
+    fn uvPoints:[double] (par:EvgSceneObject wx:[double] wy:[double]) {
+        def out:[double]
+        def u:double 0.5
+        def v:double 0.5
+        def m:int 0
+        while (m < (array_length wx)) {
+            def uv:[double] (this.invertUV(par (itemAt wx m) (itemAt wy m) u v))
+            u = (itemAt uv 0)
+            v = (itemAt uv 1)
+            def back:[double] (EvgSceneModel.mapUV(par u v scale))
+            if ((EvgSceneModel.dist((itemAt back 0) (itemAt back 1) (itemAt wx m) (itemAt wy m))) > 0.5) {
+                def empty:[double]
+                return empty
+            }
+            push out u
+            push out v
+            m = (m + 1)
+        }
+        return out
+    }
+
+    fn objectNamed:EvgSceneObject (nm:string) {
+        def r:EvgSceneObject (itemAt scene.objects 0)
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if (o.name == nm) {
+                r = o
+            }
+            i = (i + 1)
+        }
+        return r
+    }
+
+    ; The searched line ln takes the edge it shares with part op of other:
+    ; its points run along both strokes (the mean centre line over their
+    ; common axis), its width covers the wider one and its taper is refitted:
+    ; one stroke of varying width. other's part goes (a searched line) or
+    ; stays as structure only (a built-in one, in the rig). ln moves into
+    ; the frame of a built-in partner so that it follows the same rig.
+    fn tryJoin:boolean (ln:EvgSceneObject other:EvgSceneObject op:int ov:double) {
+        def sa:EvgBrushStroke (itemAt ln.parts 0)
+        def sb:EvgBrushStroke (itemAt other.parts op)
+        def xs:[double]
+        def ys:[double]
+        def i:int 0
+        while (i < (array_length sa.sx)) {
+            push xs ((itemAt sa.sx i) / scale)
+            push ys ((itemAt sa.sy i) / scale)
+            i = (i + 1)
+        }
+        i = 0
+        while (i < (array_length sb.sx)) {
+            push xs ((itemAt sb.sx i) / scale)
+            push ys ((itemAt sb.sy i) / scale)
+            i = (i + 1)
+        }
+        def ns:int (array_length xs)
+        if (ns < 4) {
+            return false
+        }
+        def mx:double 0.0
+        def my:double 0.0
+        i = 0
+        while (i < ns) {
+            mx = (mx + (itemAt xs i))
+            my = (my + (itemAt ys i))
+            i = (i + 1)
+        }
+        mx = (mx / (to_double ns))
+        my = (my / (to_double ns))
+        def sxx:double 0.0
+        def sxy:double 0.0
+        def syy:double 0.0
+        i = 0
+        while (i < ns) {
+            def dx:double ((itemAt xs i) - mx)
+            def dy:double ((itemAt ys i) - my)
+            sxx = (sxx + (dx * dx))
+            sxy = (sxy + (dx * dy))
+            syy = (syy + (dy * dy))
+            i = (i + 1)
+        }
+        def ang:double (0.5 * (atan2 (2.0 * sxy) (sxx - syy)))
+        def ax:double (cos ang)
+        def ay:double (sin ang)
+        def ts:[double]
+        def t0:double 1000000.0
+        def t1:double (0.0 - 1000000.0)
+        i = 0
+        while (i < ns) {
+            def t:double ((((itemAt xs i) - mx) * ax) + (((itemAt ys i) - my) * ay))
+            push ts t
+            t0 = (EvgSceneFitter.minD(t0 t))
+            if (t > t1) {
+                t1 = t
+            }
+            i = (i + 1)
+        }
+        def n:int (EvgSceneModel.pointCount(ln))
+        if ((n < 2) || ((t1 - t0) < 1.0)) {
+            return false
+        }
+        ; the new parent: a built-in partner's object, else ln's own
+        def par:EvgSceneObject (this.objectNamed(ln.parent))
+        if (other.type != "sline") {
+            par = other
+        }
+        def wx:[double]
+        def wy:[double]
+        def m:int 0
+        while (m < n) {
+            def want:double (t0 + (((t1 - t0) * (to_double m)) / (to_double (n - 1))))
+            def half:double ((t1 - t0) / (to_double ((n - 1) * 2)))
+            def sx:double 0.0
+            def sy:double 0.0
+            def sn:double 0.0
+            i = 0
+            while (i < ns) {
+                if ((EvgSceneFitter.absD(((itemAt ts i) - want))) <= half) {
+                    sx = (sx + (itemAt xs i))
+                    sy = (sy + (itemAt ys i))
+                    sn = (sn + 1.0)
+                }
+                i = (i + 1)
+            }
+            if (sn < 1.0) {
+                return false
+            }
+            push wx (sx / sn)
+            push wy (sy / sn)
+            m = (m + 1)
+        }
+        ; a calm curve, as for any searched line
+        if ((EvgSceneFitter.turning(wx wy 70.0)) == false) {
+            return false
+        }
+        def e0:double (this.weightedError())
+        def r0:int (this.rigPassed())
+        def ov0:int (scene.overlapsInPoses())
+        def li:int (scene.zOf(ln))
+        def kv:[double] (this.snapshotVals(ln))
+        def base0:int (itemAt startOffsets li)
+        def sv:[double]
+        i = 0
+        while (i < (array_length ln.vals)) {
+            push sv (itemAt startVals (base0 + i))
+            i = (i + 1)
+        }
+        def oldPar:string ln.parent
+        def oldSteps:[double]
+        i = 0
+        while (i < (array_length ln.steps)) {
+            push oldSteps (itemAt ln.steps i)
+            i = (i + 1)
+        }
+        def oc:int (ln.partIndex("line"))
+        def or0:int (itemAt ln.partR oc)
+        def og0:int (itemAt ln.partG oc)
+        def ob0:int (itemAt ln.partB oc)
+        ; colour: the two lines' colours weighted by their ink (length × width)
+        def wa:double (sa.length * sa.maxWidth)
+        def wb:double (sb.length * sb.maxWidth)
+        def ocb:int op
+        def cr:double ((((to_double or0) * wa) + ((to_double (itemAt other.partR ocb)) * wb)) / (EvgSceneFitter.maxD((wa + wb) 0.001)))
+        def cg:double ((((to_double og0) * wa) + ((to_double (itemAt other.partG ocb)) * wb)) / (EvgSceneFitter.maxD((wa + wb) 0.001)))
+        def cbb:double ((((to_double ob0) * wa) + ((to_double (itemAt other.partB ocb)) * wb)) / (EvgSceneFitter.maxD((wa + wb) 0.001)))
+        ; the frame must hold the points (a frame may fold, as a mouth's
+        ; does at its corners): else ln keeps its own
+        def us:[double] (this.uvPoints(par wx wy))
+        if ((array_length us) == 0) {
+            par = (this.objectNamed(ln.parent))
+            us = (this.uvPoints(par wx wy))
+        }
+        if ((array_length us) == 0) {
+            return false
+        }
+        ln.parent = par.name
+        m = 0
+        while (m < n) {
+            ln.put(("p" + (to_string m) + "x") (itemAt us (m * 2)))
+            ln.put(("p" + (to_string m) + "y") (itemAt us ((m * 2) + 1)))
+            m = (m + 1)
+        }
+        EvgSceneModel.lineSteps(ln par)
+        ln.put("width" (EvgSceneFitter.maxD(sa.maxWidth sb.maxWidth) / scale))
+        ; a brush stroke that swells and thins: start from both ends tapered
+        ln.put("root" 0.3)
+        ln.put("tip" 0.3)
+        ln.setColor("line" (EvgStrokeTracer.clampByte(cr)) (EvgStrokeTracer.clampByte(cg)) (EvgStrokeTracer.clampByte(cbb)))
+        i = 0
+        while (i < (array_length ln.vals)) {
+            set startVals (base0 + i) (itemAt ln.vals i)
+            i = (i + 1)
+        }
+        this.dropPart(other op)
+        this.rebuildOne(ln)
+        this.fitObject(li 0.5)
+        this.fitObject(li 0.25)
+        def e1:double (this.weightedError())
+        def okShape:boolean ((this.penaltyOf(ln)) < (900.0 * smoothCost * scale * scale))
+        if (okShape && ((e1 - e0) <= (((primCost * scale) * scale) * (structureAllow + ov))) && ((this.rigPassed()) >= r0) && ((scene.overlapsInPoses()) <= ov0)) {
+            lastDE = ((e1 - e0) / (scale * scale))
+            return true
+        }
+        this.undropPart(other op)
+        if (other.type == "sline") {
+            other.removed = false
+        }
+        ln.parent = oldPar
+        i = 0
+        while (i < (array_length kv)) {
+            set ln.vals i (itemAt kv i)
+            set ln.steps i (itemAt oldSteps i)
+            set startVals (base0 + i) (itemAt sv i)
+            i = (i + 1)
+        }
+        ln.setColor("line" or0 og0 ob0)
+        this.rebuildOne(ln)
+        this.rebuildOne(other)
+        return false
+    }
+
+    ; A merge removes a primitive and a doubled edge: it may cost up to a
+    ; primitive plus that share of one more in picture error.
+    fn tryMerge:boolean (go:EvgSceneObject gp:int keep:EvgSceneObject ov:double) {
+        def e0:double (this.weightedError())
+        def r0:int (this.rigPassed())
+        def ov0:int (scene.overlapsInPoses())
+        def kv:[double] (this.snapshotVals(keep))
+        def ki:int (scene.zOf(keep))
+        this.dropPart(go gp)
+        ; the survivor takes the edge: its own parameters refitted (a line
+        ; may widen and change its taper: one stroke of varying width)
+        this.fitObject(ki 0.5)
+        this.fitObject(ki 0.25)
+        def e1:double (this.weightedError())
+        if (((e1 - e0) <= (((primCost * scale) * scale) * (structureAllow + ov))) && ((this.rigPassed()) >= r0) && ((scene.overlapsInPoses()) <= ov0)) {
+            return true
+        }
+        this.undropPart(go gp)
+        this.restoreVals(keep kv)
+        return false
+    }
+
+    ; lines, contours and optional fills that do not pay for themselves
+    fn dropParts:boolean () {
+        def any:boolean false
+        if (this.dropSweep(true)) {
+            any = true
+        }
+        if (this.dropSweep(false)) {
+            any = true
+        }
+        return any
+    }
+
+    ; one sweep over the optional fills (fills true) or the lines
+    fn dropSweep:boolean (fills:boolean) {
+        def any:boolean false
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            def p:int 0
+            while ((p < (array_length o.parts)) && (o.removed == false)) {
+                def st:EvgBrushStroke (itemAt o.parts p)
+                def nm:string (itemAt o.partNames p)
+                def droppable:boolean ((((st.closed == false) && (nm != "ink")) && (fills == false)) || ((EvgSceneFitter.isOptionalPart(o p)) && fills))
+                ; a brow and an eye's lid carry expressions (the shut eye
+                ; is its lid): they stay
+                droppable = (droppable && (st.alive && ((o.type != "brow") && (o.type != "eye"))))
+                if droppable {
+                    def e0:double (this.weightedError())
+                    def r0:int (this.rigPassed())
+                    def kv:[double] (this.snapshotVals(o))
+                    ; the fill's own pixels and their error with it
+                    def own:[int]
+                    def eOwn:[double]
+                    if fills {
+                        def top:[int] (this.topMap())
+                        def q:int 0
+                        while (q < (array_length top)) {
+                            if ((itemAt top q) == (o.first + p)) {
+                                push own q
+                                push eOwn (this.pixelError(q))
+                            }
+                            q = (q + 1)
+                        }
+                    }
+                    this.dropPart(o p)
+                    ; what is left of the object takes over (a lip line for a
+                    ; hidden pad), unless the object was the line itself
+                    if (o.removed == false) {
+                        if fills {
+                            ; a hidden fill: its neighbours may move far (the
+                            ; opening rises to the lip line)
+                            this.fitObject(oi 1.0)
+                            this.fitObject(oi 0.5)
+                            this.fitObject(oi 1.0)
+                            this.fitObject(oi 0.5)
+                        }
+                        this.fitObject(oi 0.25)
+                    }
+                    def e1:double (this.weightedError())
+                    def allow:double ((primCost * scale) * scale)
+                    if fills {
+                        ; a fill that is not clearly right (on two thirds
+                        ; of its own pixels) is a compromise between its
+                        ; neighbours (a band of in-between colour over an
+                        ; edge), not a region: it stays as structure if the
+                        ; picture loses at most structureAllow primitives
+                        def better:int 0
+                        def q2:int 0
+                        while (q2 < (array_length own)) {
+                            if ((this.pixelError((itemAt own q2))) <= (itemAt eOwn q2)) {
+                                better = (better + 1)
+                            }
+                            q2 = (q2 + 1)
+                        }
+                        if ((array_length own) > 0) {
+                            def share:double ((to_double better) / (to_double (array_length own)))
+                            if (share >= (1.0 / 3.0)) {
+                                allow = (allow * structureAllow)
+                            }
+                        }
+                    }
+                    if (((e1 - e0) <= allow) && ((this.rigPassed()) >= r0)) {
+                        push simplifyLog ("drop " + o.name + "." + nm + " dE " + (EvgBrushStroke.fmt(((e1 - e0) / (scale * scale)) 1)))
+                        push hiddenParts (o.name + "." + nm)
+                        dropped = (dropped + 1)
+                        any = true
+                    } {
+                        this.undropPart(o p)
+                        this.restoreVals(o kv)
+                    }
+                }
+                p = (p + 1)
+            }
+            oi = (oi + 1)
+        }
+        return any
+    }
+
+    ; one step of smoothing for an outline, a width profile or a line
+    sfn smoothList:[double] (v:[double] cyclic:boolean) {
+        def n:int (array_length v)
+        def out:[double]
+        def i:int 0
+        while (i < n) {
+            def a:int (i - 1)
+            def b:int (i + 1)
+            def ok:boolean true
+            if (a < 0) {
+                a = (n - 1)
+                ok = cyclic
+            }
+            if (b >= n) {
+                b = 0
+                ok = cyclic
+            }
+            if ok {
+                push out (((itemAt v i) * 0.5) + (((itemAt v a) + (itemAt v b)) * 0.25))
+            } {
+                push out (itemAt v i)
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    fn smoothShapes:boolean () {
+        def any:boolean false
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            if (o.removed == false) {
+                def prefixes:[string]
+                push prefixes "s"
+                push prefixes "l"
+                push prefixes "r"
+                if (o.type == "sline") {
+                    push prefixes "line"
+                }
+                def q:int 0
+                while (q < (array_length prefixes)) {
+                    def pre:string (itemAt prefixes q)
+                    def keys:[string]
+                    if (pre == "line") {
+                        def n:int (EvgSceneModel.pointCount(o))
+                        def k:int 0
+                        while (k < n) {
+                            push keys ("p" + (to_string k) + "x")
+                            k = (k + 1)
+                        }
+                        k = 0
+                        while (k < n) {
+                            push keys ("p" + (to_string k) + "y")
+                            k = (k + 1)
+                        }
+                    } {
+                        def k2:int 0
+                        while (o.has((pre + (to_string k2)))) {
+                            push keys (pre + (to_string k2))
+                            k2 = (k2 + 1)
+                        }
+                    }
+                    if ((array_length keys) >= 3) {
+                        def cur:[double]
+                        def kk:int 0
+                        while (kk < (array_length keys)) {
+                            push cur (o.get((itemAt keys kk)))
+                            kk = (kk + 1)
+                        }
+                        def sm:[double]
+                        if (pre == "line") {
+                            def half:int (to_int ((array_length keys) / 2))
+                            def xs:[double]
+                            def ys:[double]
+                            kk = 0
+                            while (kk < half) {
+                                push xs (itemAt cur kk)
+                                push ys (itemAt cur (kk + half))
+                                kk = (kk + 1)
+                            }
+                            def sx:[double] (EvgSceneFitter.smoothList(xs false))
+                            def sy:[double] (EvgSceneFitter.smoothList(ys false))
+                            kk = 0
+                            while (kk < half) {
+                                push sm (itemAt sx kk)
+                                kk = (kk + 1)
+                            }
+                            kk = 0
+                            while (kk < half) {
+                                push sm (itemAt sy kk)
+                                kk = (kk + 1)
+                            }
+                        } {
+                            sm = (EvgSceneFitter.smoothList(cur (pre == "s")))
+                        }
+                        def e0:double ((this.weightedError()) + (this.penaltyOf(o)))
+                        def kv:[double] (this.snapshotVals(o))
+                        kk = 0
+                        while (kk < (array_length keys)) {
+                            o.put((itemAt keys kk) (itemAt sm kk))
+                            kk = (kk + 1)
+                        }
+                        this.rebuild(o)
+                        def ok:boolean true
+                        if (EvgSceneModel.isSpineType(o.type)) {
+                            ok = (this.foldFreeInRig(o))
+                        }
+                        def e1:double ((this.weightedError()) + (this.penaltyOf(o)))
+                        if (ok && ((e1 - e0) <= (((primCost * scale) * scale) * 0.25))) {
+                            push simplifyLog ("smooth " + o.name + "." + pre)
+                            smoothed = (smoothed + 1)
+                            any = true
+                        } {
+                            this.restoreVals(o kv)
+                        }
+                    }
+                    q = (q + 1)
+                }
+            }
+            oi = (oi + 1)
+        }
+        return any
+    }
+
+    fn simplifySummary:string () {
+        return ("  simplify: strokes " + (to_string strokesBefore) + "→" + (to_string (scene.strokeCount())) + ", control points " + (to_string controlBefore) + "→" + (to_string (scene.controlPoints())) + ", error " + (EvgBrushStroke.fmt(errorBefore 2)) + "→" + (EvgBrushStroke.fmt(errorAfter 2)) + ", overlaps " + (to_string overlapsBefore) + "→" + (to_string overlapsAfter) + " (poses " + (to_string poseOverlapsBefore) + "→" + (to_string poseOverlapsAfter) + "), merged " + (to_string merged) + ", dropped " + (to_string dropped) + ", smoothed " + (to_string smoothed))
+    }
+
+    fn simplifyJson:string () {
+        def s:string "  \"simplify\": {"
+        s = (s + "\"strokes\": [" + (to_string strokesBefore) + ", " + (to_string (scene.strokeCount())) + "]")
+        s = (s + ", \"controlPoints\": [" + (to_string controlBefore) + ", " + (to_string (scene.controlPoints())) + "]")
+        s = (s + ", \"error\": [" + (EvgBrushStroke.fmt(errorBefore 2)) + ", " + (EvgBrushStroke.fmt(errorAfter 2)) + "]")
+        s = (s + ", \"overlaps\": [" + (to_string overlapsBefore) + ", " + (to_string overlapsAfter) + "]")
+        s = (s + ", \"overlapsInPoses\": [" + (to_string poseOverlapsBefore) + ", " + (to_string poseOverlapsAfter) + "]")
+        s = (s + ", \"merged\": " + (to_string merged) + ", \"dropped\": " + (to_string dropped) + ", \"smoothed\": " + (to_string smoothed))
+        s = (s + ", \"steps\": [")
+        def i:int 0
+        while (i < (array_length simplifyLog)) {
+            if (i > 0) {
+                s = (s + ", ")
+            }
+            s = (s + "\"" + (itemAt simplifyLog i) + "\"")
+            i = (i + 1)
+        }
+        s = (s + "]},\n")
+        return s
     }
 
     ; ----------------------------------------------------------------------
