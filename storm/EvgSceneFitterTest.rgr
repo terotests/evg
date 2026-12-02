@@ -8,6 +8,7 @@
 ; ==============================================================================
 
 Import "EvgSceneFitter.rgr"
+Import "EvgSceneRig.rgr"
 Import "EvgTest.rgr"
 
 class EvgSceneFitterTest {
@@ -26,6 +27,13 @@ class EvgSceneFitterTest {
         test.testMaterialFollowsTheSpine(t)
         test.testMaterialFrameAndExport(t)
         test.testMuzzleSharesItsAnchors(t)
+        test.testStructuralLineFollowsItsOwner(t)
+        test.testStructuralOnlyPart(t)
+        test.testBudgetCutsByRank(t)
+        test.testInkContour(t)
+        test.testSpineTypes(t)
+        test.testSkewKeepsThePadOnTheLip(t)
+        test.testRigChecks(t)
         t.summary()
     }
 
@@ -260,10 +268,10 @@ class EvgSceneFitterTest {
         t.eqInt("seven parts" (array_length m.parts) 7)
         def inside:EvgBrushStroke (itemAt m.parts (m.partIndex("inside")))
         def pad:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
-        ; first five control points of both run along the same upper edge
+        ; the first seven control points of both run along the same upper edge
         def same:boolean true
         def k:int 0
-        while (k < 5) {
+        while (k < 7) {
             if (((EvgSceneFitterTest.absD(((itemAt inside.px k) - (itemAt pad.px k)))) > 0.001) || ((EvgSceneFitterTest.absD(((itemAt inside.py k) - (itemAt pad.py k)))) > 0.001)) {
                 same = false
             }
@@ -280,5 +288,126 @@ class EvgSceneFitterTest {
         m.put("open" 0.5)
         t.ok("open scales the jaw" ((EvgSceneFitterTest.absD(((itemAt (EvgSceneModel.anchorsOf(m)) 7) - 22.0))) < 0.001))
         t.ok("json lists the anchors" ((indexOf (sc.toJson("t" "")) "\"cornerL\": [10, 18]") > 0))
+    }
+
+    ; a StructuralLine lives in its owner's (u, v): it moves, opens and
+    ; smiles with it
+    fn testStructuralLineFollowsItsOwner:void (t:EvgTest) {
+        def text:string "head h - cx=20 cy=20 rx=10 ry=12\nsline crease h pts=-0.5,0;0,-0.5;0.5,0 width=1\neye e h cx=16 cy=18 w=3 h=2\nsline lower e pts=-1,1;0,1;1,1\nmuzzle m h x0=14 y0=26 x1=26 y1=26 upper=1 lower=4\nsline dimple m pts=0,0;-0.2,-1\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.buildAll(1.0)
+        def ln:EvgSceneObject (sc.find("crease"))
+        def st:EvgBrushStroke (itemAt ln.parts 0)
+        t.ok("line point at the owner's (u, v)" (((EvgSceneFitterTest.absD(((itemAt st.px 0) - 15.0))) < 0.001) && ((EvgSceneFitterTest.absD(((itemAt st.py 0) - 20.0))) < 0.001)))
+        t.ok("uv steps are about 0.75 px" ((EvgSceneFitterTest.absD(((itemAt ln.steps (ln.indexOfKey("p0x"))) - 0.075))) < 0.001))
+        sc.setParam("h" "cx" 23.0)
+        def st2:EvgBrushStroke (itemAt ln.parts 0)
+        t.ok("line moves with its owner" ((EvgSceneFitterTest.absD(((itemAt st2.px 0) - 18.0))) < 0.001))
+        sc.setParam("e" "open" 0.0)
+        def lo:EvgSceneObject (sc.find("lower"))
+        def ls:EvgBrushStroke (itemAt lo.parts 0)
+        t.ok("lower lid line closes with the eye" ((EvgSceneFitterTest.absD(((itemAt ls.py 1) - 18.0))) < 0.1))
+        sc.setParam("m" "smile" 2.0)
+        def dm:EvgSceneObject (sc.find("dimple"))
+        def ds:EvgBrushStroke (itemAt dm.parts 0)
+        t.ok("dimple starts at the smiling corner" (((EvgSceneFitterTest.absD(((itemAt ds.px 0) - 14.0))) < 0.001) && ((EvgSceneFitterTest.absD(((itemAt ds.py 0) - 24.0))) < 0.001)))
+        t.ok("text keeps the line" ((indexOf (sc.toText()) "sline crease h pts=-0.5,0;0,-0.5;0.5,0") >= 0))
+        t.ok("json names the owner frame" ((indexOf (sc.toJson("t" "")) "\"owner\": \"h\", \"frame\": \"ellipse\"") > 0))
+        t.ok("svg nests the line in its owner" ((indexOf (sc.toSvg(false)) "<g id=\"crease\" data-type=\"sline\"") > (indexOf (sc.toSvg(false)) "<g id=\"h\"")))
+    }
+
+    ; a structural-only part is built (the rig uses it) but never painted
+    fn testStructuralOnlyPart:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=20 upper=1 lower=6 padH=4 hide=pad\n"))
+        sc.buildAll(1.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def pi:int (m.partIndex("pad"))
+        t.ok("pad is structural" (m.isHidden(pi)))
+        def ps:EvgBrushStroke (itemAt m.parts pi)
+        t.ok("pad is still built" ((array_length ps.px) > 4))
+        t.ok("pad is not painted" (ps.alive == false))
+        t.eqInt("painted primitives" (sc.visibleCount()) 6)
+        t.ok("text keeps hide=" ((indexOf (sc.toText()) "hide=pad") > 0))
+        t.ok("svg marks it structural" ((indexOf (sc.toSvg(false)) "id=\"m.pad\" data-role=\"structural\"") > 0))
+        t.ok("json marks it invisible" ((indexOf (sc.toJson("t" "")) "\"visible\": false") > 0))
+    }
+
+    ; the primitive budget paints the first n parts of the progressive order
+    fn testBudgetCutsByRank:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=20 cy=20 rx=10 ry=12 rank=0\neye e h cx=16 cy=18 w=3 h=2 rank=1,2,3,5,4\n"))
+        sc.budget = 3
+        sc.buildAll(1.0)
+        t.eqInt("three painted" (sc.visibleCount()) 3)
+        def e:EvgSceneObject (sc.find("e"))
+        def ir:EvgBrushStroke (itemAt e.parts 1)
+        def pu:EvgBrushStroke (itemAt e.parts 2)
+        t.ok("iris within the budget" ir.alive)
+        t.ok("pupil cut" (pu.alive == false))
+        t.ok("svg leaves cut parts out" ((indexOf (sc.toSvg(false)) "id=\"e.shine\"") < 0))
+        t.ok("text keeps the ranks" ((indexOf (sc.toText()) "rank=1,2,3,5,4") > 0))
+        def ls:EvgScene (EvgScene.parse("sline l h pts=0,0;1,1\n"))
+        t.eqInt("level of a searched line" (EvgSceneModel.partLevel((itemAt ls.objects 0) 0)) 3)
+    }
+
+    ; the contour is a structural line of the shape itself
+    fn testInkContour:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ellipse b - cx=20 cy=20 rx=10 ry=8\nellipse c - cx=20 cy=20 rx=10 ry=8 ink=1.2\n"))
+        sc.buildAll(1.0)
+        def b:EvgSceneObject (sc.find("b"))
+        def c:EvgSceneObject (sc.find("c"))
+        t.eqInt("no ink: one primitive counted" (sc.partCount()) 3)
+        def bi:EvgBrushStroke (itemAt b.parts 1)
+        t.ok("absent ink is not painted" (bi.alive == false))
+        def ink:EvgBrushStroke (itemAt c.parts 1)
+        t.ok("ink is an open stroke" (ink.closed == false))
+        t.ok("ink closes on the outline" ((EvgSceneFitterTest.absD(((itemAt ink.px 0) - (itemAt ink.px ((array_length ink.px) - 1))))) < 0.001))
+        sc.setParam("c" "cx" 25.0)
+        def ci:EvgBrushStroke (itemAt c.parts 1)
+        t.ok("ink follows the shape" ((EvgSceneFitterTest.absD(((itemAt ci.px 0) - 35.0))) < 0.001))
+        t.ok("svg skips an absent ink" ((indexOf (sc.toSvg(false)) "id=\"b.ink\"") < 0))
+    }
+
+    ; tail, wing, limb, leaf and beak are structural strokes like the ear
+    fn testSpineTypes:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("tail t - pts=10,10;20,14;30,12 wl=2,3,1 wr=2,3,1\nwing w - pts=10,30;30,32 wl=3,1 wr=3,1\n"))
+        sc.buildAll(1.0)
+        def tl:EvgSceneObject (sc.find("t"))
+        def ts:EvgBrushStroke (itemAt tl.parts 0)
+        t.ok("tail is a closed flap" ts.closed)
+        t.ok("tail has a spine frame" ((array_length ts.spx) > 3))
+        t.ok("tail can swing" (tl.has("swing")))
+        def wo:EvgSceneObject (sc.find("w"))
+        def ws:EvgBrushStroke (itemAt wo.parts 0)
+        t.ok("wing builds" ((array_length ws.px) > 10))
+    }
+
+    ; a turned mouth (skewed edges) keeps the pad on the lip
+    fn testSkewKeepsThePadOnTheLip:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=21 upper=1 lower=6 padH=4 skewU=0.2 skewL=-0.15 curl=1\n"))
+        sc.buildAll(1.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def inside:EvgBrushStroke (itemAt m.parts 0)
+        def pad:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        def same:boolean true
+        def k:int 0
+        while (k < 7) {
+            if (((EvgSceneFitterTest.absD(((itemAt inside.px k) - (itemAt pad.px k)))) > 0.001) || ((EvgSceneFitterTest.absD(((itemAt inside.py k) - (itemAt pad.py k)))) > 0.001)) {
+                same = false
+            }
+            k = (k + 1)
+        }
+        t.ok("skewed pad shares the lip" same)
+        def an:[double] (EvgSceneModel.anchorsOf(m))
+        t.ok("skew slides the upper lip anchor" ((itemAt an 4) > 22.0))
+    }
+
+    ; the animation tests pass on a scene that uses every rig
+    fn testRigChecks:void (t:EvgTest) {
+        def text:string "ear el - pts=10,10;6,20;5,30 wl=2,4,3 wr=2,4,3\nhead h - cx=20 cy=20 rx=10 ry=12\nsline jaw h pts=-0.5,0.7;0,0.9;0.5,0.7\neye e h cx=16 cy=18 w=3 h=2 gazeX=0.5\nsline lid e pts=-1,-1.4;0,-1.6;1,-1.4\nmuzzle m h x0=14 y0=26 x1=26 y1=26 upper=1 lower=4\nsline dimple m pts=0,0;-0.2,-1\nsline fold el pts=0.2,0;0.8,0.3\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.scale = 2.0
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("all six animation checks pass" (rig.passed()) 6)
+        t.ok("report as json" ((indexOf (rig.toJson()) "\"test\": \"lines\", \"pass\": true") > 0))
     }
 }

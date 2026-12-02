@@ -5,7 +5,11 @@
 ; ==============================================================================
 ;
 ;   evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]
-;             [--scale 4] [--rounds 8] [--reach 4]
+;             [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1]
+;
+;   --budget n   paint at most n primitives (the first n of the progressive
+;                order); the per-object line search stops at it
+;   --lines 0    no structural line search
 ;
 ; Writes into outdir:
 ;   <name>.scene        the fitted scene text (feed it back in to refine)
@@ -14,9 +18,11 @@
 ;   <name>.static.svg   the finished drawing, one <g> per object
 ;   <name>.png          the fitted scene as the fitter's rasteriser draws it
 ;   <name>.compare.png  target | hypothesis | fitted | error
+;   <name>.lod.png      the drawing at the end of each detail level
 ; ==============================================================================
 
 Import "../EvgSceneFitter.rgr"
+Import "../EvgSceneRig.rgr"
 Import "pkg:image/PNGDecoder.rgr"
 Import "pkg:image/PNGEncoder.rgr"
 Import "pkg:image/JPEGDecoder.rgr"
@@ -80,7 +86,7 @@ class EvgSceneCli {
         print "evg-scene — Semantic Stroke Reconstruction (fit a scene of objects)"
         print ""
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
-        print "            [--scale 4] [--rounds 8] [--reach 4]"
+        print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1]"
     }
 
     fn run:void () {
@@ -90,6 +96,8 @@ class EvgSceneCli {
         def scale:int 4
         def rounds:int 8
         def reach:double 4.0
+        def budget:int 0
+        def lines:boolean true
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -111,6 +119,12 @@ class EvgSceneCli {
                 }
                 if (key == "reach") {
                     reach = (EvgSceneModel.num(value))
+                }
+                if (key == "budget") {
+                    budget = (to_int (EvgSceneModel.num(value)))
+                }
+                if (key == "lines") {
+                    lines = (value != "0")
                 }
             } {
                 push positional arg
@@ -144,17 +158,34 @@ class EvgSceneCli {
         def f:EvgSceneFitter (EvgSceneFitter.create(img sc scale))
         f.rounds = rounds
         f.reach = reach
+        f.budget = budget
+        f.searchLinesOn = lines
         f.fit()
-        sc.buildAll(f.scale)
-        write_file outDir (name + ".scene") (sc.toText())
-        write_file outDir (name + ".json") (sc.toJson(name (f.statsJson())))
-        write_file outDir (name + ".svg") (sc.toSvg(true))
-        write_file outDir (name + ".static.svg") (sc.toSvg(false))
+        ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
         buffer_write_file outDir (name + ".png") (enc.encodeQuiet((f.renderRaster())))
         def enc2 (new PNGEncoder())
         buffer_write_file outDir (name + ".compare.png") (enc2.encodeQuiet((f.compareRaster())))
-        print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.partCount())) + " primitives, " + (to_string (sc.paramCount())) + " fitted parameters")
-        print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept")
+        def ends:[int] (f.levelEnds())
+        def enc3 (new PNGEncoder())
+        buffer_write_file outDir (name + ".lod.png") (enc3.encodeQuiet((f.lodRaster(ends))))
+        ; the animation tests drive the rig of the fitted scene
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        sc.buildAll(f.scale)
+        write_file outDir (name + ".scene") (sc.toText())
+        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.lodJson()) + (rig.toJson()))))
+        write_file outDir (name + ".svg") (sc.toSvg(true))
+        write_file outDir (name + ".static.svg") (sc.toSvg(false))
+        print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.visibleCount())) + " primitives painted (" + (to_string (sc.partCount())) + " built), " + (to_string (sc.countType("sline"))) + " structural lines, " + (to_string (sc.geometryParams())) + " geometric parameters, " + (to_string (sc.controlPoints())) + " control points")
+        print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept, lines " + (to_string f.linesAccepted) + "/" + (to_string f.linesTried))
+        def lj:int 0
+        def lod:string "  detail levels:"
+        while (lj < (array_length f.lodBudgets)) {
+            lod = (lod + " " + (to_string (itemAt f.lodBudgets lj)) + "→" + (EvgBrushStroke.fmt((itemAt f.lodErrors lj) 1)))
+            lj = (lj + 1)
+        }
+        print lod
+        print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)))
+        print (rig.summary())
     }
 }

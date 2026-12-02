@@ -45,8 +45,19 @@ class EvgSceneObject {
     def shR:int 0
     def shG:int 0
     def shB:int 0
+    ; per part: 1 = structural only (built for the rig and the anchors,
+    ; never painted), and its place in the progressive order (0 first)
+    def hidden:[int]
+    def rank:[int]
+    ; primitive budget from the scene: parts with rank >= limit are cut
+    ; (-1 = no budget)
+    def limit:int -1
 
     Constructor () {
+        def hi:[int]
+        hidden = hi
+        def rk:[int]
+        rank = rk
         def k:[string]
         keys = k
         def v:[double]
@@ -122,6 +133,26 @@ class EvgSceneObject {
         push partR r
         push partG g
         push partB b
+        push hidden 0
+        push rank 0
+    }
+
+    fn isHidden:boolean (p:int) {
+        if (p >= (array_length hidden)) {
+            return false
+        }
+        return ((itemAt hidden p) > 0)
+    }
+
+    ; painted: not structural-only and within the primitive budget
+    fn shows:boolean (p:int) {
+        if (this.isHidden(p)) {
+            return false
+        }
+        if ((limit >= 0) && (p < (array_length rank))) {
+            return ((itemAt rank p) < limit)
+        }
+        return true
     }
 
     fn partIndex:int (name:string) {
@@ -156,6 +187,9 @@ class EvgScene {
     def bgB:int 255
     def objects:[EvgSceneObject]
     def scale:double 1.0
+    ; primitive budget: only the first `budget` parts of the progressive
+    ; order are painted (-1 = all)
+    def budget:int -1
 
     Constructor () {
         def o:[EvgSceneObject]
@@ -179,7 +213,8 @@ class EvgScene {
         def o:EvgSceneObject (this.find(name))
         if (o.name == name) {
             o.put(key v)
-            EvgSceneModel.build(o scale)
+            this.buildObject(o scale)
+            this.buildLinesOf(o scale)
         }
     }
 
@@ -187,9 +222,100 @@ class EvgScene {
         scale = sc
         def i:int 0
         while (i < (array_length objects)) {
-            EvgSceneModel.build((itemAt objects i) sc)
+            def o:EvgSceneObject (itemAt objects i)
+            o.limit = budget
+            this.buildObject(o sc)
             i = (i + 1)
         }
+    }
+
+    ; a structural line is built in its owner's coordinates
+    fn buildObject:void (o:EvgSceneObject sc:double) {
+        if (o.type == "sline") {
+            EvgSceneModel.buildIn(o (this.find(o.parent)) sc)
+            return
+        }
+        EvgSceneModel.buildIn(o o sc)
+    }
+
+    ; rebuild the structural lines that belong to o (after o changed)
+    fn buildLinesOf:void (o:EvgSceneObject sc:double) {
+        def i:int 0
+        while (i < (array_length objects)) {
+            def c:EvgSceneObject (itemAt objects i)
+            if ((c.type == "sline") && (c.parent == o.name)) {
+                this.buildObject(c sc)
+            }
+            i = (i + 1)
+        }
+    }
+
+    ; painted primitives (within the budget, not structural-only)
+    fn visibleCount:int () {
+        def n:int 0
+        def i:int 0
+        while (i < (array_length objects)) {
+            def o:EvgSceneObject (itemAt objects i)
+            def p:int 0
+            while (p < (array_length o.partNames)) {
+                if (o.shows(p)) {
+                    n = (n + 1)
+                }
+                p = (p + 1)
+            }
+            i = (i + 1)
+        }
+        return n
+    }
+
+    ; control points of the painted primitives (before resampling)
+    fn controlPoints:int () {
+        def n:int 0
+        def i:int 0
+        while (i < (array_length objects)) {
+            def o:EvgSceneObject (itemAt objects i)
+            def p:int 0
+            while (p < (array_length o.parts)) {
+                if (o.shows(p)) {
+                    def st:EvgBrushStroke (itemAt o.parts p)
+                    n = (n + (array_length st.px))
+                }
+                p = (p + 1)
+            }
+            i = (i + 1)
+        }
+        return n
+    }
+
+    ; fitted geometric parameters (no colours, no material, no rig)
+    fn geometryParams:int () {
+        def n:int 0
+        def i:int 0
+        while (i < (array_length objects)) {
+            def o:EvgSceneObject (itemAt objects i)
+            def k:int 0
+            while (k < (array_length o.fits)) {
+                def f:int (itemAt o.fits k)
+                if ((f == 1) || (f == 2)) {
+                    n = (n + 1)
+                }
+                k = (k + 1)
+            }
+            i = (i + 1)
+        }
+        return n
+    }
+
+    fn countType:int (t:string) {
+        def n:int 0
+        def i:int 0
+        while (i < (array_length objects)) {
+            if ((itemAt objects i).type == t) {
+                n = (n + 1)
+            }
+            i = (i + 1)
+        }
+        return n
     }
 
     fn partCount:int () {
@@ -197,7 +323,13 @@ class EvgScene {
         def i:int 0
         while (i < (array_length objects)) {
             def o:EvgSceneObject (itemAt objects i)
-            n = (n + (array_length o.partNames))
+            def p:int 0
+            while (p < (array_length o.partNames)) {
+                if ((EvgSceneModel.isAbsent(o p)) == false) {
+                    n = (n + 1)
+                }
+                p = (p + 1)
+            }
             i = (i + 1)
         }
         return n
@@ -277,6 +409,9 @@ class EvgScene {
                                 EvgSceneModel.apply(o (itemAt toks t))
                                 t = (t + 1)
                             }
+                            if (o.type == "sline") {
+                                EvgSceneModel.lineSteps(o (sc.find(o.parent)))
+                            }
                             push sc.objects o
                         }
                     }
@@ -341,6 +476,34 @@ class EvgScene {
             if o.hasShadow {
                 s = (s + " shadow=" + (EvgBrushStroke.hexOf(o.shR o.shG o.shB)))
             }
+            def hs:string ""
+            def ranked:boolean false
+            def rs:string ""
+            def hp:int 0
+            while (hp < (array_length o.partNames)) {
+                if ((o.isHidden(hp)) && ((itemAt o.partNames hp) != "ink")) {
+                    if ((strlen hs) > 0) {
+                        hs = (hs + ",")
+                    }
+                    hs = (hs + (itemAt o.partNames hp))
+                }
+                if (hp < (array_length o.rank)) {
+                    if (hp > 0) {
+                        rs = (rs + ",")
+                    }
+                    rs = (rs + (to_string (itemAt o.rank hp)))
+                    if ((itemAt o.rank hp) != 0) {
+                        ranked = true
+                    }
+                }
+                hp = (hp + 1)
+            }
+            if ((strlen hs) > 0) {
+                s = (s + " hide=" + hs)
+            }
+            if ranked {
+                s = (s + " rank=" + rs)
+            }
             s = (s + "\n")
             i = (i + 1)
         }
@@ -379,6 +542,9 @@ class EvgScene {
                 def an:[double] (EvgSceneModel.anchorsOf(o))
                 s = (s + "     \"anchors\": {\"cornerL\": [" + (EvgBrushStroke.fmt((itemAt an 0) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 1) 2)) + "], \"cornerR\": [" + (EvgBrushStroke.fmt((itemAt an 2) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 3) 2)) + "], \"upperLip\": [" + (EvgBrushStroke.fmt((itemAt an 4) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 5) 2)) + "], \"jaw\": [" + (EvgBrushStroke.fmt((itemAt an 6) 2)) + ", " + (EvgBrushStroke.fmt((itemAt an 7) 2)) + "]},\n")
             }
+            if (o.type == "sline") {
+                s = (s + "     \"structuralLine\": {\"owner\": \"" + o.parent + "\", \"frame\": \"" + (EvgSceneModel.frameOf((this.find(o.parent)))) + "\", \"uv\": \"" + (EvgSceneModel.pointsText(o)) + "\"},\n")
+            }
             s = (s + "     \"rig\": [")
             def rk:int 0
             def first:boolean true
@@ -395,12 +561,22 @@ class EvgScene {
             s = (s + "],\n")
             s = (s + "     \"parts\": [")
             def p:int 0
+            def firstPart:boolean true
             while (p < (array_length o.parts)) {
                 def st:EvgBrushStroke (itemAt o.parts p)
-                if (p > 0) {
+                if (EvgSceneModel.isAbsent(o p)) {
+                    p = (p + 1)
+                    continue
+                }
+                if (firstPart == false) {
                     s = (s + ",")
                 }
+                firstPart = false
                 s = (s + "\n       {\"name\": \"" + (itemAt o.partNames p) + "\", \"primitive\": \"" + (EvgSceneModel.primitiveOf(o p)) + "\", \"color\": \"" + (st.hex()) + "\"")
+                s = (s + ", \"level\": " + (to_string (EvgSceneModel.partLevel(o p))) + ", \"rank\": " + (to_string (itemAt o.rank p)))
+                if (o.isHidden(p)) {
+                    s = (s + ", \"visible\": false, \"role\": \"structural\"")
+                }
                 if (st.shadeMode > 0) {
                     def frame:string "ellipse"
                     if (st.shadeMode == 2) {
@@ -448,7 +624,7 @@ class EvgScene {
                     q = (q + 1)
                 }
             }
-            if (o.type == "ear") {
+            if (EvgSceneModel.isSpineType(o.type)) {
                 def sp:EvgBrushStroke (EvgSceneModel.spineOf(o))
                 s = (s + "<path stroke-dasharray=\"1 0.8\" d=\"" + (sp.pathData(1.0)) + "\"/>\n")
                 def k:int 0
@@ -457,10 +633,26 @@ class EvgScene {
                     k = (k + 1)
                 }
             }
+            if (o.type == "sline") {
+                def lp:EvgBrushStroke (itemAt o.parts 0)
+                def lk:int 0
+                while (lk < (array_length lp.px)) {
+                    s = (s + "<circle fill=\"#0a9a6a\" stroke=\"none\" r=\"0.7\" cx=\"" + (EvgBrushStroke.fmt(((itemAt lp.px lk) / scale) 2)) + "\" cy=\"" + (EvgBrushStroke.fmt(((itemAt lp.py lk) / scale) 2)) + "\"/>\n")
+                    lk = (lk + 1)
+                }
+            }
             def p:int 0
             while (p < (array_length o.parts)) {
                 def st:EvgBrushStroke (itemAt o.parts p)
-                s = (s + "<path d=\"" + (st.outlineData(scale)) + "\"/>\n")
+                if (EvgSceneModel.isAbsent(o p)) {
+                    s = (s + "")
+                } {
+                if (o.isHidden(p)) {
+                    s = (s + "<path stroke=\"#2f5bea\" stroke-dasharray=\"1.2 0.8\" d=\"" + (st.outlineData(scale)) + "\"/>\n")
+                } {
+                    s = (s + "<path d=\"" + (st.outlineData(scale)) + "\"/>\n")
+                }
+                }
                 p = (p + 1)
             }
             i = (i + 1)
@@ -553,8 +745,20 @@ class EvgScene {
         while (p < (array_length o.parts)) {
             def st:EvgBrushStroke (itemAt o.parts p)
             def pid:string (o.name + "." + (itemAt o.partNames p))
-            s = (s + indent + "  <path id=\"" + pid + "\" fill=\"" + (st.hex()) + "\" d=\"" + (st.outlineData(scale)) + "\"/>\n")
-            if ((st.shadeMode > 0) && (shadeStrength > 0.0)) {
+            def lod:string (" data-level=\"" + (to_string (EvgSceneModel.partLevel(o p))) + "\" data-rank=\"" + (to_string (itemAt o.rank p)) + "\"")
+            if (EvgSceneModel.isAbsent(o p)) {
+                ; no contour on this object
+            } {
+            if (o.isHidden(p)) {
+                ; structural geometry: kept for the rig, not painted
+                s = (s + indent + "  <path id=\"" + pid + "\" data-role=\"structural\" fill=\"none\" stroke=\"none\"" + lod + " d=\"" + (st.outlineData(scale)) + "\"/>\n")
+            } {
+                if (o.shows(p)) {
+                    s = (s + indent + "  <path id=\"" + pid + "\" fill=\"" + (st.hex()) + "\"" + lod + " d=\"" + (st.outlineData(scale)) + "\"/>\n")
+                }
+            }
+            }
+            if ((st.shadeMode > 0) && (shadeStrength > 0.0) && (o.shows(p))) {
                 s = (s + (this.shadeSvg(st pid (indent + "  "))))
             }
             p = (p + 1)
@@ -595,6 +799,7 @@ class EvgSceneModel {
             EvgSceneModel.declareList(o "s" 16 0.0 1.5 2)
             EvgSceneModel.declareShade(o 90.0 0.5 0.4)
             o.part("fill" 224 180 120)
+            EvgSceneModel.declareInk(o)
         }
         if (t == "muzzle") {
             ; The muzzle as one structure: upper-lip pad, mouth opening,
@@ -627,6 +832,7 @@ class EvgSceneModel {
             ; chin line under the jaw
             o.param("chinDrop" 2.5 0.5 1)
             o.param("chinW" 1.0 0.3 1)
+            EvgSceneModel.declareMouthShape(o)
             ; rig: corners up (px); opening factor of the jaw
             o.param("smile" 0.0 0.0 0)
             o.param("open" 1.0 0.0 0)
@@ -647,8 +853,9 @@ class EvgSceneModel {
             EvgSceneModel.declareList(o "s" 12 0.0 1.0 2)
             EvgSceneModel.declareShade(o 90.0 0.4 0.4)
             o.part("fill" 224 180 120)
+            EvgSceneModel.declareInk(o)
         }
-        if (t == "ear") {
+        if (EvgSceneModel.isSpineType(t)) {
             ; a structural stroke: spine pts=…, half width on each side of
             ; it at every spine point (wl=… viewer's left when the tip points
             ; down, wr=… the other side), shaped ends
@@ -659,6 +866,7 @@ class EvgSceneModel {
             ; shade across the flap by default (the side under the head)
             EvgSceneModel.declareShade(o 0.0 0.3 0.4)
             o.part("flap" 200 140 80)
+            EvgSceneModel.declareInk(o)
         }
         if (t == "eye") {
             o.param("cx" 50.0 0.75 1)
@@ -717,8 +925,10 @@ class EvgSceneModel {
             o.param("cheekLY" (0.0 - 6.0) 0.75 1)
             o.param("cheekRX" 3.0 0.75 1)
             o.param("cheekRY" (0.0 - 4.0) 0.75 1)
-            ; rig: corners up (px)
+            EvgSceneModel.declareMouthShape(o)
+            ; rig: corners up (px); opening factor
             o.param("smile" 0.0 0.0 0)
+            o.param("open" 1.0 0.0 0)
             o.part("inside" 70 20 24)
             o.part("tongue" 220 120 130)
             o.part("lip" 32 20 20)
@@ -751,6 +961,16 @@ class EvgSceneModel {
         }
         if (t == "blob") {
             o.part("fill" 128 128 128)
+            EvgSceneModel.declareInk(o)
+        }
+        if (t == "sline") {
+            ; StructuralLine: an open brush stroke of variable width whose
+            ; points pts=u,v;… live in the owner's (parent's) own frame, so
+            ; it follows every deformation of the owner (see mapUV)
+            o.param("width" 1.0 0.25 1)
+            o.param("root" 0.5 0.1 1)
+            o.param("tip" 0.25 0.1 1)
+            o.part("line" 40 30 30)
         }
         ; every object can be moved as a whole by the rig
         o.param("dx" 0.0 0.0 0)
@@ -801,6 +1021,27 @@ class EvgSceneModel {
             }
             return
         }
+        if (key == "hide") {
+            def names:[string] (strsplit val ",")
+            def hn:int 0
+            while (hn < (array_length names)) {
+                def hp:int (o.partIndex((itemAt names hn)))
+                if (hp >= 0) {
+                    set o.hidden hp 1
+                }
+                hn = (hn + 1)
+            }
+            return
+        }
+        if (key == "rank") {
+            def rv:[string] (strsplit val ",")
+            def rn:int 0
+            while ((rn < (array_length rv)) && (rn < (array_length o.rank))) {
+                set o.rank rn (to_int (EvgSceneModel.num((itemAt rv rn))))
+                rn = (rn + 1)
+            }
+            return
+        }
         if ((key == "shadow") && ((indexOf val "#") == 0)) {
             def sc0:[int] (EvgSceneModel.parseHex(val))
             o.hasShadow = true
@@ -832,6 +1073,38 @@ class EvgSceneModel {
         o.param("shadeA" angle 20.0 3)
         o.param("shadeO" off 0.12 3)
         o.param("shadeS" soft 0.1 3)
+    }
+
+    ; the shape of the opening beyond its four anchors: the middle of each
+    ; edge slid along the corner line (a turned head), the corners curled up,
+    ; the tongue's angle and how round its tip is
+    sfn declareMouthShape:void (o:EvgSceneObject) {
+        o.param("skewU" 0.0 0.04 1)
+        o.param("skewL" 0.0 0.04 1)
+        o.param("curl" 0.0 0.4 1)
+        o.param("tongueA" 0.0 5.0 1)
+        o.param("tongueTip" 0.85 0.08 1)
+    }
+
+    ; The contour as a structural line: an ink stroke along the whole
+    ; outline of the main part, ink= wide (0 = none). It is built from the
+    ; outline itself, so it follows every deformation of the shape.
+    sfn declareInk:void (o:EvgSceneObject) {
+        o.param("ink" 0.0 0.25 1)
+        o.part("ink" 40 40 40)
+    }
+
+    ; a part that is not there at all (an object without an ink contour)
+    sfn isAbsent:boolean (o:EvgSceneObject p:int) {
+        if ((itemAt o.partNames p) != "ink") {
+            return false
+        }
+        return ((o.get("ink")) < 0.3)
+    }
+
+    ; types built as a structural stroke around a spine
+    sfn isSpineType:boolean (t:string) {
+        return ((t == "ear") || (t == "tail") || (t == "wing") || (t == "limb") || (t == "leaf") || (t == "beak"))
     }
 
     ; indexed parameters <prefix>0, <prefix>1 …
@@ -940,7 +1213,7 @@ class EvgSceneModel {
     ; thin linework: lids, lips, brows, free strokes
     sfn isLinePart:boolean (o:EvgSceneObject p:int) {
         def nm:string (itemAt o.partNames p)
-        return ((nm == "lid") || (nm == "lip") || (nm == "line") || (nm == "cheek_l") || (nm == "cheek_r") || (nm == "chin"))
+        return ((nm == "lid") || (nm == "lip") || (nm == "line") || (nm == "cheek_l") || (nm == "cheek_r") || (nm == "chin") || (nm == "ink"))
     }
 
     sfn primitiveOf:string (o:EvgSceneObject p:int) {
@@ -1006,6 +1279,11 @@ class EvgSceneModel {
     ; ----------------------------------------------------------------------
 
     sfn build:void (o:EvgSceneObject sc:double) {
+        EvgSceneModel.buildIn(o o sc)
+    }
+
+    ; par: the owner of a structural line (o itself for other types)
+    sfn buildIn:void (o:EvgSceneObject par:EvgSceneObject sc:double) {
         clear o.parts
         def t:string o.type
         if (t == "muzzle") {
@@ -1017,8 +1295,11 @@ class EvgSceneModel {
         if (t == "ellipse") {
             push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) 1.0 1.0 (o.get("tilt")) (EvgSceneModel.listOf(o "s")) 12 sc))
         }
-        if (t == "ear") {
+        if (EvgSceneModel.isSpineType(t)) {
             EvgSceneModel.buildEar(o sc)
+        }
+        if (t == "sline") {
+            EvgSceneModel.buildLine(o par sc)
         }
         if (t == "eye") {
             EvgSceneModel.buildEye(o sc)
@@ -1038,6 +1319,27 @@ class EvgSceneModel {
         if ((t == "stroke") || (t == "tuft")) {
             EvgSceneModel.buildStroke(o sc)
         }
+        def ip:int (o.partIndex("ink"))
+        if ((ip >= 0) && ((array_length o.parts) == ip)) {
+            def main:EvgBrushStroke (itemAt o.parts 0)
+            def ink (new EvgBrushStroke())
+            def k:int 0
+            while (k < (array_length main.px)) {
+                ink.addPoint((itemAt main.px k) (itemAt main.py k))
+                k = (k + 1)
+            }
+            if ((array_length main.px) > 0) {
+                ink.addPoint((itemAt main.px 0) (itemAt main.py 0))
+            }
+            ink.resample(1.0)
+            EvgSceneModel.taper(ink ((EvgSceneModel.atLeastD((o.get("ink")) 0.3)) * sc) 1.0 0.05 1.0 0.05)
+            push o.parts ink
+            if (EvgSceneModel.isAbsent(o ip)) {
+                set o.hidden ip 1
+            } {
+                set o.hidden ip 0
+            }
+        }
         def i:int 0
         while (i < (array_length o.parts)) {
             def s:EvgBrushStroke (itemAt o.parts i)
@@ -1055,6 +1357,7 @@ class EvgSceneModel {
             if (s.closed == false) {
                 s.kind = "ink"
             }
+            s.alive = (o.shows(i))
             i = (i + 1)
         }
     }
@@ -1073,7 +1376,7 @@ class EvgSceneModel {
             s.g2 = s.g
             s.b2 = s.b
         }
-        if (o.type == "ear") {
+        if (EvgSceneModel.isSpineType(o.type)) {
             ; spine arrays are set by buildEar
             s.shadeMode = 2
             return
@@ -1446,66 +1749,68 @@ class EvgSceneModel {
     }
 
     sfn buildMouth:void (o:EvgSceneObject sc:double) {
+        def an:[double] (EvgSceneModel.anchorsOf(o))
+        def x0:double (itemAt an 0)
+        def y0:double (itemAt an 1)
+        def x1:double (itemAt an 2)
+        def y1:double (itemAt an 3)
+        def ux:double (itemAt an 4)
+        def uy:double (itemAt an 5)
+        def lx:double (itemAt an 6)
+        def ly:double (itemAt an 7)
         def sm:double (o.get("smile"))
-        def x0:double (o.get("x0"))
-        def y0:double ((o.get("y0")) - sm)
-        def x1:double (o.get("x1"))
-        def y1:double ((o.get("y1")) - sm)
         def dx:double (x1 - x0)
         def dy:double (y1 - y0)
-        def len:double (sqrt ((dx * dx) + (dy * dy)))
-        if (len < 0.001) {
-            len = 0.001
-        }
+        def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
         ; normal pointing down for a left → right mouth
         def nx:double ((0.0 - dy) / len)
         def ny:double (dx / len)
-        def mx:double ((x0 + x1) * 0.5)
-        def my:double ((y0 + y1) * 0.5)
-        def up:double (o.get("upper"))
-        def lo:double (o.get("lower"))
-        if (o.has("open")) {
-            lo = (lo * (o.get("open")))
-        }
-        if (lo < 0.2) {
-            lo = 0.2
-        }
-        def ux:double (mx + (nx * up))
-        def uy:double (my + (ny * up))
-        def lx:double (mx + (nx * (up + lo)))
-        def ly:double (my + (ny * (up + lo)))
         ; the opening: upper edge left → right, lower edge back
         def inside (new EvgBrushStroke())
         inside.closed = true
         def k:int 0
-        while (k <= 4) {
-            def t:double ((to_double k) / 4.0)
+        while (k <= 6) {
+            def t:double ((to_double k) / 6.0)
             inside.addPoint(((EvgSceneModel.quad(x0 ux x1 t)) * sc) ((EvgSceneModel.quad(y0 uy y1 t)) * sc))
             k = (k + 1)
         }
-        k = 3
+        k = 5
         while (k >= 1) {
-            def t2:double ((to_double k) / 4.0)
+            def t2:double ((to_double k) / 6.0)
             inside.addPoint(((EvgSceneModel.quad(x0 lx x1 t2)) * sc) ((EvgSceneModel.quad(y0 ly y1 t2)) * sc))
             k = (k - 1)
         }
         inside.resample(1.0)
         push o.parts inside
-        ; tongue: an ellipse low in the opening
+        ; tongue: an ellipse low in the opening, between the two edges
         def tf:double (o.get("tongueY"))
-        def tcx:double ((mx + (nx * (up + (lo * tf)))) + ((dx * 0.5) * (o.get("tongueX"))))
-        def tcy:double ((my + (ny * (up + (lo * tf)))) + ((dy * 0.5) * (o.get("tongueX"))))
-        def ang:double ((atan2 dy dx) * (180.0 / 3.141592653589793))
-        def tongue:EvgBrushStroke (EvgSceneModel.loop(tcx tcy (o.get("tongueW")) (o.get("tongueH")) 1.1 0.85 ang 12 sc))
+        def tu:double (EvgSceneModel.clampD01((0.5 + ((o.get("tongueX")) * 0.5))))
+        def tux:double (EvgSceneModel.quad(x0 ux x1 tu))
+        def tuy:double (EvgSceneModel.quad(y0 uy y1 tu))
+        def tlx:double (EvgSceneModel.quad(x0 lx x1 tu))
+        def tly:double (EvgSceneModel.quad(y0 ly y1 tu))
+        def tcx:double (tux + ((tlx - tux) * tf))
+        def tcy:double (tuy + ((tly - tuy) * tf))
+        def ang:double (((atan2 dy dx) * (180.0 / 3.141592653589793)) + (o.get("tongueA")))
+        def tongue:EvgBrushStroke (EvgSceneModel.loop(tcx tcy (o.get("tongueW")) (o.get("tongueH")) 1.1 (EvgSceneModel.clampD((o.get("tongueTip")) 0.3 1.6)) ang 12 sc))
         ; the tongue stays inside the opening
-        EvgSceneModel.clampIntoMouth(tongue x0 y0 dx dy len up (up + lo) sc)
+        EvgSceneModel.clampIntoMouth(tongue x0 y0 x1 y1 ux uy lx ly sc)
         push o.parts tongue
-        ; lip line along the upper edge, past the corners
+        ; lip line along the upper edge, past the corners, the ends curled up
+        def curl:double (o.get("curl"))
         def lip (new EvgBrushStroke())
         k = 0
-        while (k <= 6) {
-            def t3:double ((((to_double k) / 6.0) * 1.12) - 0.06)
-            lip.addPoint(((EvgSceneModel.quad(x0 ux x1 t3)) * sc) ((EvgSceneModel.quad(y0 uy y1 t3)) * sc))
+        while (k <= 8) {
+            def t3:double ((((to_double k) / 8.0) * 1.12) - 0.06)
+            def e:double 0.0
+            if (t3 < 0.2) {
+                e = ((0.2 - t3) / 0.26)
+            }
+            if (t3 > 0.8) {
+                e = ((t3 - 0.8) / 0.26)
+            }
+            def lift:double ((curl * e) * e)
+            lip.addPoint((((EvgSceneModel.quad(x0 ux x1 t3)) - (nx * lift)) * sc) (((EvgSceneModel.quad(y0 uy y1 t3)) - (ny * lift)) * sc))
             k = (k + 1)
         }
         lip.resample(1.0)
@@ -1514,6 +1819,20 @@ class EvgSceneModel {
         ; branches start at the corner and lift away from it
         push o.parts (EvgSceneModel.branch(x0 y0 (o.get("cheekLX")) ((o.get("cheekLY")) - (sm * 0.5)) (o.get("lip")) sc))
         push o.parts (EvgSceneModel.branch(x1 y1 (o.get("cheekRX")) ((o.get("cheekRY")) - (sm * 0.5)) (o.get("lip")) sc))
+    }
+
+    sfn clampD01:double (v:double) {
+        return (EvgSceneModel.clampD(v 0.0 1.0))
+    }
+
+    sfn clampD:double (v:double lo:double hi:double) {
+        if (v < lo) {
+            return lo
+        }
+        if (v > hi) {
+            return hi
+        }
+        return v
     }
 
     ; a line from (x, y) by (dx, dy), slightly curved, pressed at the start
@@ -1535,41 +1854,75 @@ class EvgSceneModel {
         return s
     }
 
-    ; Pull the control points of s into the mouth opening: in the frame of
-    ; the corner line (t along it 0..1, v down from it) the opening lies
-    ; between the edges v = 4t(1-t)·vUp and v = 4t(1-t)·vLow.
-    sfn clampIntoMouth:void (s:EvgBrushStroke x0:double y0:double dx:double dy:double len:double vUp:double vLow:double sc:double) {
-        def ux:double (dx / len)
-        def uy:double (dy / len)
+    ; Pull the control points of s (working px) into the mouth opening: in
+    ; the frame of the corner line (a along it, v down from it) the opening
+    ; lies between the upper and the lower edge curve, sampled as polylines.
+    sfn clampIntoMouth:void (s:EvgBrushStroke x0:double y0:double x1:double y1:double ux:double uy:double lx:double ly:double sc:double) {
+        def dx:double (x1 - x0)
+        def dy:double (y1 - y0)
+        def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
+        def ex:double (dx / len)
+        def ey:double (dy / len)
+        def ua:[double]
+        def uv:[double]
+        def la:[double]
+        def lv:[double]
+        def K:int 16
+        def k:int 0
+        while (k <= K) {
+            def t:double ((to_double k) / (to_double K))
+            def qx:double ((EvgSceneModel.quad(x0 ux x1 t)) - x0)
+            def qy:double ((EvgSceneModel.quad(y0 uy y1 t)) - y0)
+            push ua ((qx * ex) + (qy * ey))
+            push uv ((qy * ex) - (qx * ey))
+            def rx:double ((EvgSceneModel.quad(x0 lx x1 t)) - x0)
+            def ry:double ((EvgSceneModel.quad(y0 ly y1 t)) - y0)
+            push la ((rx * ex) + (ry * ey))
+            push lv ((ry * ex) - (rx * ey))
+            k = (k + 1)
+        }
         def i:int 0
         while (i < (array_length s.px)) {
-            def qx:double (((itemAt s.px i) / sc) - x0)
-            def qy:double (((itemAt s.py i) / sc) - y0)
-            def t:double (((qx * ux) + (qy * uy)) / len)
-            def v:double ((qy * ux) - (qx * uy))
-            if (t < 0.04) {
-                t = 0.04
+            def px:double (((itemAt s.px i) / sc) - x0)
+            def py:double (((itemAt s.py i) / sc) - y0)
+            def a:double (EvgSceneModel.clampD(((px * ex) + (py * ey)) (len * 0.04) (len * 0.96)))
+            def v:double ((py * ex) - (px * ey))
+            def lo:double (EvgSceneModel.polyAt(ua uv a))
+            def hi:double (EvgSceneModel.polyAt(la lv a))
+            if (hi < lo) {
+                hi = lo
             }
-            if (t > 0.96) {
-                t = 0.96
-            }
-            def bell:double ((4.0 * t) * (1.0 - t))
-            def lo:double (bell * vUp)
-            def hi:double (bell * vLow)
-            if (v < lo) {
-                v = lo
-            }
-            if (v > hi) {
-                v = hi
-            }
-            set s.px i ((x0 + ((t * len) * ux) - (v * uy)) * sc)
-            set s.py i ((y0 + ((t * len) * uy) + (v * ux)) * sc)
+            v = (EvgSceneModel.clampD(v lo hi))
+            set s.px i (((x0 + (a * ex)) - (v * ey)) * sc)
+            set s.py i (((y0 + (a * ey)) + (v * ex)) * sc)
             i = (i + 1)
         }
         s.resample(1.0)
     }
 
+    ; value of the polyline (xs, ys) at x (xs ascending; ends held)
+    sfn polyAt:double (xs:[double] ys:[double] x:double) {
+        def n:int (array_length xs)
+        if (x <= (itemAt xs 0)) {
+            return (itemAt ys 0)
+        }
+        def k:int 1
+        while (k < n) {
+            if (x <= (itemAt xs k)) {
+                def span:double ((itemAt xs k) - (itemAt xs (k - 1)))
+                if (span < 0.000001) {
+                    return (itemAt ys k)
+                }
+                def f:double ((x - (itemAt xs (k - 1))) / span)
+                return (((itemAt ys (k - 1)) * (1.0 - f)) + ((itemAt ys k) * f))
+            }
+            k = (k + 1)
+        }
+        return (itemAt ys (n - 1))
+    }
+
     ; the four shared anchors (source px): corner L, corner R, upper lip, jaw
+    ; (the middles of the two edges, slid along the corner line by skew)
     sfn anchorsOf:[double] (o:EvgSceneObject) {
         def sm:double (o.get("smile"))
         def x0:double (o.get("x0"))
@@ -1579,13 +1932,20 @@ class EvgSceneModel {
         def dx:double (x1 - x0)
         def dy:double (y1 - y0)
         def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
-        def nx:double ((0.0 - dy) / len)
-        def ny:double (dx / len)
+        def tx:double (dx / len)
+        def ty:double (dy / len)
+        def nx:double (0.0 - ty)
+        def ny:double tx
         def up:double (o.get("upper"))
-        def lo:double ((o.get("lower")) * (o.get("open")))
+        def lo:double (o.get("lower"))
+        if (o.has("open")) {
+            lo = (lo * (o.get("open")))
+        }
         if (lo < 0.2) {
             lo = 0.2
         }
+        def su:double ((EvgSceneModel.clampD((o.get("skewU")) (0.0 - 0.3) 0.3)) * len)
+        def sl:double ((EvgSceneModel.clampD((o.get("skewL")) (0.0 - 0.3) 0.3)) * len)
         def mx:double ((x0 + x1) * 0.5)
         def my:double ((y0 + y1) * 0.5)
         def out:[double]
@@ -1593,10 +1953,10 @@ class EvgSceneModel {
         push out y0
         push out x1
         push out y1
-        push out (mx + (nx * up))
-        push out (my + (ny * up))
-        push out (mx + (nx * (up + lo)))
-        push out (my + (ny * (up + lo)))
+        push out ((mx + (nx * up)) + (tx * su))
+        push out ((my + (ny * up)) + (ty * su))
+        push out ((mx + (nx * (up + lo))) + (tx * sl))
+        push out ((my + (ny * (up + lo))) + (ty * sl))
         return out
     }
 
@@ -1639,8 +1999,8 @@ class EvgSceneModel {
         def pad (new EvgBrushStroke())
         pad.closed = true
         def k:int 0
-        while (k <= 4) {
-            def t:double ((to_double k) / 4.0)
+        while (k <= 6) {
+            def t:double ((to_double k) / 6.0)
             pad.addPoint(((EvgSceneModel.quad(x0 ux x1 t)) * sc) ((EvgSceneModel.quad(y0 uy y1 t)) * sc))
             k = (k + 1)
         }
@@ -1740,6 +2100,265 @@ class EvgSceneModel {
         s.resample(1.0)
         EvgSceneModel.taper(s ((o.get("width")) * sc) (EvgSceneModel.unit((o.get("root")))) 0.3 (EvgSceneModel.unit((o.get("tip")))) 0.4)
         push o.parts s
+    }
+
+    ; ----------------------------------------------------------------------
+    ; StructuralLine: the owner's own coordinates
+    ; ----------------------------------------------------------------------
+    ;
+    ;   head, ellipse   u, v in -1..1 of the (tilted) ellipse; the head's
+    ;                   top/jaw widths apply, so a jaw line follows the jaw
+    ;   eye, nose       u, v in -1..1 of the opening; |v| <= 1 closes with
+    ;                   the lids, the rest (a crease) keeps its distance
+    ;   muzzle, mouth   u 0..1 from corner L to corner R along the edges,
+    ;                   v 0 = upper edge, 1 = lower edge (jaw); beyond them
+    ;                   in units of the pad height
+    ;   ear-like        u 0..1 root → tip along the spine, v -1..1 across
+    ;                   its left/right width
+    ;   blob            u, v in 0..1 of its box
+    ;
+    ; Returns source px.
+    sfn mapUV:[double] (par:EvgSceneObject u:double v:double sc:double) {
+        def out:[double]
+        def t:string par.type
+        if ((t == "head") || (t == "ellipse") || (t == "eye") || (t == "nose")) {
+            def rx:double (par.get("rx"))
+            def ry:double (par.get("ry"))
+            def vv:double (v * ry)
+            def f:double 1.0
+            if (t == "head") {
+                if (v < 0.0) {
+                    f = (1.0 + (((par.get("top")) - 1.0) * (EvgSceneModel.clampD((0.0 - v) 0.0 1.0))))
+                } {
+                    f = (1.0 + (((par.get("jaw")) - 1.0) * (EvgSceneModel.clampD(v 0.0 1.0))))
+                }
+            }
+            if ((t == "eye") || (t == "nose")) {
+                rx = (par.get("w"))
+                ry = (par.get("h"))
+                def op:double 1.0
+                if (t == "eye") {
+                    op = (EvgSceneModel.clampD((par.get("open")) 0.04 1.0))
+                }
+                def vc:double (EvgSceneModel.clampD(v (0.0 - 1.0) 1.0))
+                vv = (((vc * ry) * op) + ((v - vc) * ry))
+            }
+            def x:double ((u * rx) * f)
+            def ca:double (cos (EvgSceneModel.rad((par.get("tilt")))))
+            def sa:double (sin (EvgSceneModel.rad((par.get("tilt")))))
+            push out ((par.get("cx")) + ((x * ca) - (vv * sa)))
+            push out ((par.get("cy")) + ((x * sa) + (vv * ca)))
+            return out
+        }
+        if ((t == "muzzle") || (t == "mouth")) {
+            def a:[double] (EvgSceneModel.anchorsOf(par))
+            def x0:double (itemAt a 0)
+            def y0:double (itemAt a 1)
+            def x1:double (itemAt a 2)
+            def y1:double (itemAt a 3)
+            def ex:double (EvgSceneModel.quad(x0 (itemAt a 4) x1 u))
+            def ey:double (EvgSceneModel.quad(y0 (itemAt a 5) y1 u))
+            def jx:double (EvgSceneModel.quad(x0 (itemAt a 6) x1 u))
+            def jy:double (EvgSceneModel.quad(y0 (itemAt a 7) y1 u))
+            def dx:double (x1 - x0)
+            def dy:double (y1 - y0)
+            def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
+            def nx:double ((0.0 - dy) / len)
+            def ny:double (dx / len)
+            def ph:double 5.0
+            if (par.has("padH")) {
+                ph = (EvgSceneModel.atLeastD((par.get("padH")) 0.5))
+            }
+            if (v < 0.0) {
+                push out (ex + ((nx * v) * ph))
+                push out (ey + ((ny * v) * ph))
+                return out
+            }
+            if (v > 1.0) {
+                push out (jx + ((nx * (v - 1.0)) * ph))
+                push out (jy + ((ny * (v - 1.0)) * ph))
+                return out
+            }
+            push out (ex + ((jx - ex) * v))
+            push out (ey + ((jy - ey) * v))
+            return out
+        }
+        if ((EvgSceneModel.isSpineType(t)) && ((array_length par.parts) > 0)) {
+            def st:EvgBrushStroke (itemAt par.parts 0)
+            if ((array_length st.spx) >= 2) {
+                def q:[double] (st.shadePoint(v ((u * 2.0) - 1.0)))
+                push out ((itemAt q 0) / sc)
+                push out ((itemAt q 1) / sc)
+                return out
+            }
+        }
+        if (t == "blob") {
+            def bb:[double] (EvgSceneModel.boxOfPoints(par))
+            push out ((itemAt bb 0) + (u * ((itemAt bb 2) - (itemAt bb 0))))
+            push out ((itemAt bb 1) + (v * ((itemAt bb 3) - (itemAt bb 1))))
+            return out
+        }
+        push out ((EvgSceneModel.anchorX(par)) + u)
+        push out ((EvgSceneModel.anchorY(par)) + v)
+        return out
+    }
+
+    ; px per unit of u and of v in the owner's frame (for fitter steps)
+    sfn uvScale:[double] (par:EvgSceneObject) {
+        def out:[double]
+        def t:string par.type
+        def su:double 1.0
+        def sv:double 1.0
+        if ((t == "head") || (t == "ellipse")) {
+            su = (par.get("rx"))
+            sv = (par.get("ry"))
+        }
+        if ((t == "eye") || (t == "nose")) {
+            su = (par.get("w"))
+            sv = (par.get("h"))
+        }
+        if ((t == "muzzle") || (t == "mouth")) {
+            su = (EvgSceneModel.dist((par.get("x0")) (par.get("y0")) (par.get("x1")) (par.get("y1"))))
+            sv = (par.get("lower"))
+        }
+        if (EvgSceneModel.isSpineType(t)) {
+            def n:int (EvgSceneModel.pointCount(par))
+            def L:double 0.0
+            def k:int 1
+            while (k < n) {
+                L = (L + (EvgSceneModel.dist((par.get(("p" + (to_string (k - 1)) + "x"))) (par.get(("p" + (to_string (k - 1)) + "y"))) (par.get(("p" + (to_string k) + "x"))) (par.get(("p" + (to_string k) + "y"))))))
+                k = (k + 1)
+            }
+            su = L
+            def wl:[double] (EvgSceneModel.listOf(par "l"))
+            def sum:double 0.0
+            def j:int 0
+            while (j < (array_length wl)) {
+                sum = (sum + (itemAt wl j))
+                j = (j + 1)
+            }
+            if ((array_length wl) > 0) {
+                sv = (sum / (to_double (array_length wl)))
+            }
+        }
+        if (t == "blob") {
+            def bb:[double] (EvgSceneModel.boxOfPoints(par))
+            su = ((itemAt bb 2) - (itemAt bb 0))
+            sv = ((itemAt bb 3) - (itemAt bb 1))
+        }
+        push out (EvgSceneModel.atLeastD(su 1.0))
+        push out (EvgSceneModel.atLeastD(sv 1.0))
+        return out
+    }
+
+    sfn frameOf:string (par:EvgSceneObject) {
+        def t:string par.type
+        if ((t == "head") || (t == "ellipse")) {
+            return "ellipse"
+        }
+        if ((t == "eye") || (t == "nose")) {
+            return "opening"
+        }
+        if ((t == "muzzle") || (t == "mouth")) {
+            return "mouth"
+        }
+        if (EvgSceneModel.isSpineType(t)) {
+            return "spine"
+        }
+        if (t == "blob") {
+            return "box"
+        }
+        return "free"
+    }
+
+    ; fitter steps of a line's u, v points: about 0.75 source px
+    sfn lineSteps:void (o:EvgSceneObject par:EvgSceneObject) {
+        def us:[double] (EvgSceneModel.uvScale(par))
+        def n:int (EvgSceneModel.pointCount(o))
+        def k:int 0
+        while (k < n) {
+            o.param(("p" + (to_string k) + "x") (o.get(("p" + (to_string k) + "x"))) (0.75 / (itemAt us 0)) 1)
+            o.param(("p" + (to_string k) + "y") (o.get(("p" + (to_string k) + "y"))) (0.75 / (itemAt us 1)) 1)
+            k = (k + 1)
+        }
+    }
+
+    sfn boxOfPoints:[double] (o:EvgSceneObject) {
+        def out:[double]
+        def n:int (EvgSceneModel.pointCount(o))
+        def x0:double 1000000.0
+        def y0:double 1000000.0
+        def x1:double (0.0 - 1000000.0)
+        def y1:double (0.0 - 1000000.0)
+        def k:int 0
+        while (k < n) {
+            def x:double (o.get(("p" + (to_string k) + "x")))
+            def y:double (o.get(("p" + (to_string k) + "y")))
+            if (x < x0) {
+                x0 = x
+            }
+            if (y < y0) {
+                y0 = y
+            }
+            if (x > x1) {
+                x1 = x
+            }
+            if (y > y1) {
+                y1 = y
+            }
+            k = (k + 1)
+        }
+        if (n == 0) {
+            x0 = 0.0
+            y0 = 0.0
+            x1 = 1.0
+            y1 = 1.0
+        }
+        push out x0
+        push out y0
+        push out x1
+        push out y1
+        return out
+    }
+
+    sfn buildLine:void (o:EvgSceneObject par:EvgSceneObject sc:double) {
+        def s (new EvgBrushStroke())
+        def n:int (EvgSceneModel.pointCount(o))
+        def k:int 0
+        while (k < n) {
+            def m:[double] (EvgSceneModel.mapUV(par (o.get(("p" + (to_string k) + "x"))) (o.get(("p" + (to_string k) + "y"))) sc))
+            s.addPoint(((itemAt m 0) * sc) ((itemAt m 1) * sc))
+            k = (k + 1)
+        }
+        if (n == 0) {
+            s.addPoint(0.0 0.0)
+        }
+        s.resample(1.0)
+        EvgSceneModel.taper(s ((EvgSceneModel.atLeastD((o.get("width")) 0.3)) * sc) (EvgSceneModel.unit((o.get("root")))) 0.3 (EvgSceneModel.unit((o.get("tip")))) 0.4)
+        push o.parts s
+    }
+
+    ; progressive detail: 0 big shapes, 1 features, 2 built-in linework and
+    ; small marks, 3 structural lines found per object
+    sfn partLevel:int (o:EvgSceneObject p:int) {
+        def t:string o.type
+        def nm:string (itemAt o.partNames p)
+        if (t == "sline") {
+            return 3
+        }
+        if (nm == "ink") {
+            return 2
+        }
+        if ((t == "head") || (t == "ellipse") || (t == "blob") || (EvgSceneModel.isSpineType(t))) {
+            return 0
+        }
+        if ((nm == "sclera") || (nm == "iris") || (nm == "pupil") || (nm == "inside") || (nm == "tongue") || (nm == "pad")) {
+            return 1
+        }
+        if ((t == "nose") && (nm == "fill")) {
+            return 1
+        }
+        return 2
     }
 
     ; ----------------------------------------------------------------------

@@ -18,7 +18,12 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
 | `<name>.static.svg` | the finished drawing, one `<g>` per object, nested by parent |
 | `<name>.png` | the fitted scene as the fitter's rasteriser draws it |
 | `<name>.compare.png` | target · hypothesis · fitted · error |
-| `<name>.html` | animation page: sliders for the rig (eyes, gaze, smile, mouth, ears, brows, head tilt) |
+| `<name>.lod.png` | the drawing at the end of each detail level |
+| `<name>.html` | animation page: sliders for the rig (eyes, gaze, smile, mouth, ears, brows, head tilt) and the primitive budget |
+
+Options: `--budget n` paints at most `n` primitives (the first `n` of the
+progressive order; the line search stops at it), `--lines 0` turns the
+structural line search off, `--rounds`, `--reach`, `--scale`.
 
 ## Pipeline
 
@@ -43,7 +48,12 @@ npm run storm:scene -- in.png hypothesis.scene outdir --name dog
    ×2.5, clothes ×0.6. Between rounds each part takes the mean
    target colour where it is the visible top layer (lines take the darker
    half, so a line a pixel off its edge stays a line).
-5. **Export**: scene text, program JSON, SVG, animation page.
+5. **Structural lines** (round 2 and three rounds before the end): object
+   by object, see below.
+6. **Mouth, then order**: two fine passes over the mouth alone, then every
+   painted part is ranked into the progressive order.
+7. **Export**: scene text, program JSON, SVG, animation page, and the
+   animation tests (`EvgSceneRig.rgr`) run on the fitted rig.
 
 ## Material
 
@@ -68,6 +78,85 @@ In SVG the shadow side is that half-plane of `(u, v)` mapped through the
 geometry, clipped to the outline and blurred (`shadeSoftStyle`, soft) or
 left hard-edged (drawn style); `shadeStrength` scales it.
 
+## StructuralLine
+
+`sline` is an open brush stroke of variable width (`width`, pressed
+`root`, lifted `tip`) whose control points `pts=u,v;…` live in its owner's
+own frame, so it is rebuilt from the owner and follows every deformation,
+in the fit as in the rig:
+
+| owner | frame |
+| --- | --- |
+| `head`, `ellipse` | `u, v` in -1..1 of the tilted ellipse; the head's top/jaw widths apply |
+| `eye`, `nose` | `u, v` in -1..1 of the opening; `|v| <= 1` closes with the lids, beyond (a crease) keeps its distance |
+| `muzzle`, `mouth` | `u` 0..1 corner L → corner R along the edges, `v` 0 upper edge, 1 jaw; beyond in units of the pad height |
+| ear-like (`ear tail wing limb leaf beak`) | `u` 0..1 root → tip along the spine, `v` -1..1 across the side widths |
+| `blob` | `u, v` in 0..1 of its box |
+
+The lip line, cheek creases, chin line and lids that the mouth and eye
+objects draw themselves are built-in structural lines of the same kind. The
+contour is the closed form: `ink=` on a head, ellipse, blob or ear-like
+object draws an ink stroke along its whole outline (cartoon outlines).
+
+**Line search** (`EvgSceneFitter.searchLines`). Lines are never taken from
+the residual of the whole picture. For each object in turn:
+
+1. In the object's own `(u, v)` frame (a node every ~0.6 px) the darkness
+   still missing is measured, only on pixels whose visible top layer is the
+   object, a line it owns, or (for an eye or a mouth) the face under it.
+2. The strongest ridge is traced both ways, and must be a calm curve:
+   at least 4 px long, 75 % of its nodes clearly dark, 3–4 points along its
+   length with no turn sharper than 70° and under 150° in all.
+3. It is added as a `sline` of the object, named by its role in that frame
+   (`eye_r_crease`, `eye_r_lowerlid`, `muzzle_corner`, `head_jaw`,
+   `jacket_r_seam` …), refined, and kept only if the object's
+   neighbourhood improves by more than `primCost` (250 × scale²).
+4. At most 2 per eye, head, mouth or blob, 1 per ellipse or ear-like
+   object, and none once the primitive budget is reached.
+
+The contour is tried the same way early (round 2): when the target is
+darker than the shape *and* than both sides of the edge along at least 40 %
+of its visible outline, `ink` is switched on, the shape gets a short sweep
+around it, and it stays only if it earns its cost.
+
+## Structural-only parts
+
+A part can be geometry without paint (`hide=pad`): it is built, the
+anchors, the rig and the lines on it use it, but it is not drawn (SVG
+`data-role="structural"`, JSON `"visible": false`, dashed in the structure
+view). The mouth's upper-lip pad and chin line are optional fills: in
+round 5 each one that does not earn `primCost` becomes structural only.
+
+## Detail levels and the primitive budget
+
+Every part has a level: 0 big shapes (head, ellipse, blob, ear-like), 1
+features (sclera, iris, pupil, nose, mouth opening, tongue, pad), 2
+built-in linework and small marks (lids, lip, creases, brows, tufts,
+shines, contours), 3 searched structural lines. After the fit the parts are
+ranked by level, and within a level by how much the picture loses without
+them (`rank=` in the scene text, `level`/`rank` in JSON, `data-level` /
+`data-rank` in SVG). A budget `n` paints the first `n`. The JSON
+`lod.sweep` lists the error at every level's end and every 4 primitives.
+
+## Animation tests
+
+`EvgSceneRig.run(scene)` drives the rig to its extremes and checks what
+must stay true; the CLI prints the result and writes it to the JSON
+(`animation`):
+
+| test | checks |
+| --- | --- |
+| blink | each eye closes to a slit (< 10 % of its height) and opens back to the same drawing |
+| gaze | iris and pupil inside the opening at every gaze extreme, open and half shut |
+| mouth | for open 0.05–1.5 and smile -2–4: the opening's corners are the anchors, the tongue stays in the opening, the cheek lines start at the corners, the pad's lower edge is the mouth's upper edge |
+| ears | every ear-like object swung ±25°: the root stays, every `(u, v)` point of the flap maps back to itself (the material moves with it) |
+| lines | every `sline` moves exactly with its owner (translation) and never further than the owner itself under the owner's rig, and returns |
+| reset | every rig parameter to an extreme and back: the same drawing |
+
+The fit keeps ear-like objects fold-free at rest and swung ±25° (a move
+that folds the flap over itself is refused), so the ears test holds for
+every fitted scene.
+
 ## Object types
 
 | type | parameters | primitives |
@@ -75,13 +164,15 @@ left hard-edged (drawn style); `shadeStrength` scales it.
 | `head` | cx cy rx ry top jaw tilt, sil (16 outward offsets) | closed Bézier: an ellipse whose top and jaw widths vary, then its own silhouette (cheeks, chin, asymmetry) |
 | `ellipse` | cx cy rx ry tilt, sil (12 offsets) · material | ellipse (chest …) |
 | `muzzle` | anchors x0 y0 (corner L) x1 y1 (corner R) upper (upper lip) lower (jaw); padH padOut notch, mouth and tongue params, cheek creases, chinDrop chinW · rig: smile, open | one structure: upper-lip pad, mouth opening, tongue, lip line, cheek creases and chin line hang on the four shared anchors; the pad's lower edge *is* the mouth's upper edge, so they are fitted and animated together. Shadow below the jaw belongs to the head's material, not to the muzzle |
-| `ear` | pts (spine) wl wr (half width per spine point on each side) rootRound tipRound · rig: swing | structural stroke: a closed outline around a spine, asymmetric width, shaped ends; swing bends the spine progressively |
+| `ear` (also `tail wing limb leaf beak`) | pts (spine) wl wr (half width per spine point on each side) rootRound tipRound · rig: swing | structural stroke: a closed outline around a spine, asymmetric width, shaped ends; swing bends the spine progressively |
 | `eye` | cx cy w h tilt iris pupil gazeX gazeY shine shineX shineY lid · rig: open | sclera, iris, pupil, shine (kept inside the sclera), upper lid stroke |
 | `nose` | cx cy w h top jaw tilt | rounded closed shape and its shine |
-| `mouth` | x0 y0 x1 y1 (corners) upper lower lip tongueX tongueY tongueW tongueH cheekLX cheekLY cheekRX cheekRY · rig: smile | opening, tongue (kept inside), lip line and two branches into the cheeks |
+| `mouth` | x0 y0 x1 y1 (corners) upper lower lip tongueX tongueY tongueW tongueH cheekLX cheekLY cheekRX cheekRY · rig: smile, open | opening, tongue (kept inside), lip line and two branches into the cheeks |
+| mouth shape (`mouth`, `muzzle`) | skewU skewL (the middle of each edge slid along the corner line, a turned head), curl (corners curled up), tongueA tongueTip (tongue angle and roundness) | the error inside the mouth weighs the target's edges ×6, the tongue ×4.5 and the corners ×7 |
 | `brow` | x0 y0 x1 y1 bend width · rig: lift | one stroke |
 | `blob` | pts | free closed shape (clothes, a scarf …) |
 | `stroke` | pts width root tip | free brush stroke (a line) |
+| `sline` | pts (u, v in the owner's frame) width root tip | StructuralLine, see above |
 | `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour; the fit keeps its root inside the parent, its tip outside the parent's outline, at least 2.5 px long and 1.5 px wide |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
@@ -123,12 +214,46 @@ shadow is now the head's material and the muzzle is bound to the mouth.
 StrokeTrace on the same picture: 116 strokes, error 15. SSR gives up pixel
 accuracy for structure: every primitive is a named part that can be moved.
 
+### Structural lines, detail levels, budget (2026-12-02)
+
+| | 17/32 baseline | no line search | budget 32 | full |
+| --- | --- | --- | --- | --- |
+| painted primitives | 32 | 32 | 32 | 44 |
+| structural lines | 0 | 0 | 0 | 11 (1 contour) |
+| mean colour error | 18.7 | 19.4 | 19.1 | 18.4 |
+| error in the mouth box | 41.1 | 42.0 | 41.3 | 38.4 |
+| mouth opening overlap (IoU) | 0.69 | 0.69 | – | 0.75 |
+| tongue overlap (IoU) | 0.68 | 0.72 | – | 0.72 |
+| geometric parameters | 241 | 241 | 241 | 354 |
+| control points | – | 294 | 298 | 347 |
+| animation tests | ears fail (left ear folds at -25°) | 6/6 | 6/6 | 6/6 |
+
+Without lines the error is a little higher than the baseline: the left ear
+of the baseline folded over itself when swung, and the fit now refuses
+that shape. The full run's progressive order (level ends 7, 17, 33, 44):
+7 → 23.4, 17 → 20.3, 33 → 19.1, 44 → 18.4.
+
+### Other characters
+
+The same algorithm, unchanged, on three synthetic characters
+(`storm/ssr/fixtures/`, drawn for this test, with hand-written hypotheses):
+
+| | objects | painted | lines | error hyp → fitted | animation |
+| --- | --- | --- | --- | --- | --- |
+| cat (ink outlines, flat) | 17 | 36 | 6 + 6 contours | 29.5 → 18.0 | 6/6 |
+| bird (profile, gradients) | 11 | 16 | 1 + 1 contour | 11.6 → 5.4 | 6/6 |
+| frog (bold flat shapes) | 12 | 24 | 0 | 12.3 → 5.5 | 6/6 |
+
+The cat showed what the dog could not: an outline style needs the contour
+as a structural line (without it the cat stopped at 21.9). The frog gets
+none, because a soft edge between two colours is not ink.
+
 ## Not yet
 
 - The hypothesis is written by hand (or by an AI reading the picture); there
   is no automatic object detection.
-- One two-tone step per object; no highlights, outlines or brush texture.
-- No levels of detail yet (a coarse program first, strokes added while they
-  pay for themselves).
+- One two-tone step per object; no highlights or brush texture.
+- Line roles come from where a line lies in its owner's frame, not from
+  recognising what it is.
 - Children are not stored relative to their parent, so fitting the head does
   not carry the eyes along (the rig's group transform does).

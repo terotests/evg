@@ -53,7 +53,7 @@ const html = `<!doctype html>
 <body>
 <main>
   <h1>${title}</h1>
-  <p class="lead">Semantic Stroke Reconstruction: the drawing is a program of named objects. The sliders change rig parameters and the scene model rebuilds the picture.</p>
+  <p class="lead">Semantic Stroke Reconstruction: the drawing is a program of named objects. The sliders change rig parameters and the scene model rebuilds the picture; the detail slider paints only the first primitives of the progressive order.</p>
   <div class="wrap">
     <div class="stage" id="stage"></div>
     <div class="panel" id="panel"></div>
@@ -79,10 +79,15 @@ for (const o of scene.objects) {
   o.keys.forEach((k, i) => (m[k] = o.vals[i]));
   base.set(o.name, m);
 }
-const eyes = byType("eye"), ears = byType("ear"), mouths = scene.objects.filter((o) => o.type === "mouth" || o.type === "muzzle"), brows = byType("brow");
+const SPINE = new Set(["ear", "tail", "wing", "limb", "leaf", "beak"]);
+const eyes = byType("eye"), ears = scene.objects.filter((o) => SPINE.has(o.type)), mouths = scene.objects.filter((o) => o.type === "mouth" || o.type === "muzzle"), brows = byType("brow");
 const head = scene.objects.find((o) => o.type === "head");
 
-const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1 };
+// the primitive budget: all painted parts of the progressive order
+scene.budget = -1;
+scene.buildAll(SCALE);
+const FULL = scene.visibleCount();
+const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1, budget: FULL };
 function apply() {
   for (const e of eyes) {
     const b = base.get(e.name);
@@ -93,16 +98,17 @@ function apply() {
   for (const m of mouths) {
     const b = base.get(m.name);
     m.put("smile", state.smile);
-    if (m.type === "muzzle") m.put("open", state.mouth); else m.put("lower", b.lower * state.mouth);
+    m.put("open", state.mouth);
   }
   for (const e of ears) {
     // ears on the left of the head swing the other way
-    const left = head ? e.get("x0") < head.get("cx") : true;
+    const left = head ? e.get("p0x") < head.get("cx") : true;
     e.put("swing", left ? state.ears : -state.ears);
   }
   for (const b of brows) b.put("lift", state.brows);
   if (head) head.put("rot", state.tilt);
   scene.shadeStrength = state.shade;
+  scene.budget = state.budget >= FULL ? -1 : Math.round(state.budget);
   scene.buildAll(SCALE);
   let svg = scene.toSvg(false);
   if (structure) svg = svg.replace("</svg>", scene.structureSvg() + "</svg>");
@@ -120,6 +126,7 @@ const sliders = [
   ["brows", "Kulmat", -2, 3, 0.1],
   ["tilt", "Pään kallistus", -15, 15, 0.5],
   ["shade", "Varjostus", 0, 1, 0.01],
+  ["budget", "Tarkkuus (primitiivejä)", 1, FULL, 1],
 ];
 const inputs = {};
 for (const [key, label, min, max, step] of sliders) {
@@ -134,7 +141,7 @@ for (const [key, label, min, max, step] of sliders) {
 function show() {
   for (const k in inputs) {
     inputs[k].value = state[k];
-    document.getElementById("v_" + k).textContent = (+state[k]).toFixed(2);
+    document.getElementById("v_" + k).textContent = k === "budget" ? String(Math.round(state[k])) : (+state[k]).toFixed(2);
   }
 }
 const btns = document.createElement("div");
@@ -182,7 +189,7 @@ button("Elävä", (b) => {
     alive = requestAnimationFrame(tick);
   })(t0);
 });
-button("Nollaa", () => { Object.assign(state, { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1 }); show(); apply(); });
+button("Nollaa", () => { Object.assign(state, { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1, budget: FULL }); show(); apply(); });
 show();
 apply();
 </script>
