@@ -228,6 +228,7 @@ every fitted scene.
 | `sline` | pts (u, v in the owner's frame) width root tip | StructuralLine, see above |
 | `region` | pts (u, v in the owner's frame) cn (1 = sharp corner) role (1 = the owner's silhouette) | traced fill: one closed curve, smooth except at its corners; lit in the owner's material frame. See inverse tracing |
 | `brush` | pts (spine, u, v in the owner's frame) wl wr (half widths each side, source px) cn | traced brush stroke: variable and asymmetric width, a wedge where a width goes to 0, angular where cn=1 |
+| `ribbon` | pts (spine, u, v in the owner's frame) wl wr cn · edgeW shadeW shineAt shineW (cross profile) · rep ru rv (parallel copy) | RibbonStroke: one traced motion with a profile across it: rim, base, shade band, shine band; one drawing operation, up to 8 paths. See RibbonStroke |
 | `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour; the fit keeps its root inside the parent, its tip outside the parent's outline, at least 2.5 px long and 1.5 px wide |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
@@ -411,6 +412,68 @@ limits: an object whose hypothesis sits on the wrong part of the picture
 (the wolf's right collar) gets no silhouette, flat traced regions lose the
 spine shading of an ear, the elephant's tusks are still blocks, and patches
 of one colour are not yet merged across objects.
+
+## RibbonStroke: one expressive stroke for many patches
+
+The budget comparison showed that 80 → 160 strokes adds little: much of
+the budget went to many small traced patches along one trim or seam. The
+ribbon makes a single drawing operation say more (all general, nothing per
+species; `--ribbon 0` gives the previous method):
+
+1. **Chaining.** Inside one object, long thin patches (mean width ≤ 3
+   source px, length ≥ 2.5) of similar colour (within 45) are joined end to
+   end when the next piece starts within 5 source px ahead of the chain's
+   end and runs on in its direction. The chain is tried as one ribbon
+   before its pieces: one spine through all of them, widths measured on
+   both sides, carried across the gaps. The ribbon's mask also takes the
+   object's other non-base pixels beside the pieces (rims, shine).
+2. **RibbonStroke** (`ribbon`): spine and asymmetric widths as a brush,
+   corner flags for angular borders, and a cross profile: `edge` rims on
+   both sides, `fill` between them, a `shade` band on the wr side and a
+   `shine` band anywhere across. Bands a profile does not use are absent
+   (not painted, not written as hidden).
+3. **Cross profile from the picture.** The picture across the ribbon is
+   read in 8 bins along its whole length: rims when both outer bins are
+   clearly darker than the base, a shade band when one side is darker (the
+   ribbon is turned so that it is the wr side), a shine when an inner bin
+   is clearly lighter. The profile stays only if it beats the plain ribbon,
+   and after the colour refit a band that turned into a halo (a rim or
+   shade not darker, a shine not lighter than the base) is dropped.
+4. **Soft edges are not strokes.** A thin patch whose colour is a blend of
+   the colours on its two sides is the anti-aliased edge between two
+   areas, not something the artist drew; it is not traced.
+5. **Repeats.** Two ribbons of one object with about the same length,
+   width and colour whose spines keep one offset (spread under 0.8 source
+   px) become one ribbon drawn twice (`rep=1`, offset `ru rv` in the
+   owner's frame), when the picture is not worse by more than the
+   operation saved.
+6. **Operations, not paths.** The budget, the progressive order and the
+   cost of a candidate count drawing operations: a ribbon is ranked and
+   cut as one unit whatever number of paths it renders. The CLI prints
+   both numbers, and runs the animation tests also at 40 and 80
+   operations.
+
+### Result (2026-12-05)
+
+Mean error at 80 drawing operations, previous method → ribbons, and the
+ribbon version's totals (private test pictures, not in the repository):
+
+| | 80 ops before | 80 ops ribbons | 40 ops ribbons | operations / paths | chained ribbons (patches) | animation at 40 / 80 / all |
+| --- | --- | --- | --- | --- | --- | --- |
+| cat | 19.9 | 18.7 | 22.3 | 118 / 151 | 15 (35) | 6/6 · 6/6 · 6/6 |
+| dog | 21.7 | 19.1 | 22.8 | 110 / 142 | 18 (44) | 6/6 · 6/6 · 6/6 |
+| wolf | 19.1 | 18.0 | 21.7 | 115 / 134 | 7 (16) | 6/6 · 6/6 · 6/6 |
+| elephant | 22.5 | 23.4 | 27.4 | 122 / 143 | 15 (38) | 6/6 · 6/6 · 6/6 |
+| dolphin | 17.1 | 16.2 | 17.7 | 87 / 105 | 11 (26) | 6/6 · 6/6 · 6/6 |
+| orca | 20.4 | 18.4 | 20.6 | 78 / 102 | 11 (26) | 6/6 · 6/6 · 6/6 |
+| cat, full body (160×240) | 17.2 | 16.8 | 22.5 | 243 / 344 | 26 (64) | 6/6 · 6/6 · 6/6 |
+
+At the same operation budget the ribbons win on six of seven characters;
+with 40 ribbon operations the dolphin and the orca already match the
+previous method's 80. The elephant loses (its straps and tusks were better
+as regions). No parallel pair was merged on these pictures (the unit test
+shows the mechanism on two stripes); mirrored pairs (left and right lapel)
+are not recognised as repeats yet.
 
 ## Not yet
 

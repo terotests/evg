@@ -89,7 +89,7 @@ class EvgSceneCli {
         print "evg-scene — Semantic Stroke Reconstruction (fit a scene of objects)"
         print ""
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
-        print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1]"
+        print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1] [--trace 0|1] [--ribbon 0|1]"
     }
 
     fn run:void () {
@@ -103,6 +103,7 @@ class EvgSceneCli {
         def lines:boolean true
         def simp:boolean true
         def traceOn:boolean true
+        def ribbonOn:boolean true
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -130,6 +131,9 @@ class EvgSceneCli {
                 }
                 if (key == "trace") {
                     traceOn = (value != "0")
+                }
+                if (key == "ribbon") {
+                    ribbonOn = (value != "0")
                 }
                 if (key == "simplify") {
                     simp = (value != "0")
@@ -173,6 +177,7 @@ class EvgSceneCli {
         f.searchLinesOn = lines
         f.simplifyOn = simp
         f.traceOn = traceOn
+        f.ribbonOn = ribbonOn
         f.fit()
         ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
@@ -194,6 +199,17 @@ class EvgSceneCli {
         ; the animation tests drive the rig of the fitted scene
         sc.compact()
         def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        ; and the same at 40 and 80 drawing operations: every detail that
+        ; is painted there must follow its object
+        f.applyBudget(40)
+        def rig40:EvgSceneRig (EvgSceneRig.run(sc))
+        f.applyBudget(80)
+        def rig80:EvgSceneRig (EvgSceneRig.run(sc))
+        if (budget > 0) {
+            f.applyBudget(budget)
+        } {
+            f.applyBudget((0 - 1))
+        }
         sc.buildAll(f.scale)
         write_file outDir (name + ".scene") (sc.toText())
         write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
@@ -201,7 +217,11 @@ class EvgSceneCli {
         write_file outDir (name + ".static.svg") (sc.toSvg(false))
         print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.visibleCount())) + " primitives painted (" + (to_string (sc.partCount())) + " built), " + (to_string (sc.countType("sline"))) + " structural lines, " + (to_string (sc.geometryParams())) + " geometric parameters, " + (to_string (sc.controlPoints())) + " control points")
         print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept, lines " + (to_string f.linesAccepted) + "/" + (to_string f.linesTried))
-        print ("  traced: " + (to_string f.tracedSil) + " silhouettes, " + (to_string f.tracedRegions) + " regions, " + (to_string f.tracedBrushes) + " brushes of " + (to_string f.traceTried) + " tried")
+        print ("  traced: " + (to_string f.tracedSil) + " silhouettes, " + (to_string f.tracedRegions) + " regions, " + (to_string f.tracedBrushes) + " brushes, " + (to_string f.tracedRibbons) + " ribbons of " + (to_string f.traceTried) + " tried")
+        if ribbonOn {
+            print ("  ribbons: " + (to_string f.chainedRibbons) + " chained through " + (to_string f.chainedPatches) + " patches, " + (to_string f.profiled) + " with a cross profile, " + (to_string f.parallelMerged) + " parallel copies merged")
+        }
+        print ("  drawing operations " + (to_string (sc.opCount())) + ", SVG paths " + (to_string (sc.visibleCount())))
         if simp {
             print (f.simplifySummary())
         }
@@ -219,7 +239,15 @@ class EvgSceneCli {
             bj = (bj + 1)
         }
         print bl
-        print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)))
+        print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)) + " (at 40 operations " + (to_string (rig40.passed())) + "/" + (to_string (array_length rig40.checks)) + ", at 80 " + (to_string (rig80.passed())) + "/" + (to_string (array_length rig80.checks)) + ")")
         print (rig.summary())
+        if ((rig40.passed()) < (array_length rig40.checks)) {
+            print ("  at 40:")
+            print (rig40.summary())
+        }
+        if ((rig80.passed()) < (array_length rig80.checks)) {
+            print ("  at 80:")
+            print (rig80.summary())
+        }
     }
 }

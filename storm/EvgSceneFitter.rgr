@@ -77,6 +77,13 @@ class EvgSceneFitter {
     ; object-local inverse tracing
     def traceOn:boolean true
     def traceMax:int 40
+    ; RibbonStroke: chained edges, cross profile, parallel copies
+    def ribbonOn:boolean true
+    def tracedRibbons:int 0
+    def chainedRibbons:int 0
+    def chainedPatches:int 0
+    def profiled:int 0
+    def parallelMerged:int 0
     def tracedSil:int 0
     def tracedRegions:int 0
     def tracedBrushes:int 0
@@ -1055,6 +1062,7 @@ class EvgSceneFitter {
         if traceOn {
             this.traceObjects()
             this.refitColours()
+            this.tidyRibbons()
         }
         if simplifyOn {
             this.simplify()
@@ -2453,6 +2461,14 @@ class EvgSceneFitter {
         def oi:int 0
         while (oi < (array_length scene.objects)) {
             def o:EvgSceneObject (itemAt scene.objects oi)
+            if (o.type == "ribbon") {
+                ; a ribbon is one drawing operation: all its bands together
+                push keys (this.ribbonKey(o))
+                push objIdx oi
+                push partIdx (0 - 1)
+                oi = (oi + 1)
+                continue
+            }
             def p:int 0
             while (p < (array_length o.parts)) {
                 def st:EvgBrushStroke (itemAt o.parts p)
@@ -2499,10 +2515,58 @@ class EvgSceneFitter {
             }
             set done bi 1
             def ro:EvgSceneObject (itemAt scene.objects (itemAt objIdx bi))
-            set ro.rank (itemAt partIdx bi) r
+            if ((itemAt partIdx bi) < 0) {
+                def rp:int 0
+                while (rp < (array_length ro.rank)) {
+                    set ro.rank rp r
+                    rp = (rp + 1)
+                }
+            } {
+                set ro.rank (itemAt partIdx bi) r
+            }
             r = (r + 1)
         }
         this.sweepBudgets()
+    }
+
+    ; a ribbon's rank key: level 2, the gain of all its bands together
+    fn ribbonKey:double (o:EvgSceneObject) {
+        def any:boolean false
+        def x0:int w
+        def y0:int h
+        def x1:int 0
+        def y1:int 0
+        def p:int 0
+        while (p < (array_length o.parts)) {
+            if ((o.isHidden(p)) == false) {
+                any = true
+                def c:EvgStrokeCoverage (itemAt canvas.covs (o.first + p))
+                x0 = (EvgSceneFitter.minI(x0 (EvgSceneFitter.clampI(c.x0 0 w))))
+                y0 = (EvgSceneFitter.minI(y0 (EvgSceneFitter.clampI(c.y0 0 h))))
+                x1 = (EvgSceneFitter.maxI(x1 (EvgSceneFitter.clampI((c.x0 + c.w) 0 w))))
+                y1 = (EvgSceneFitter.maxI(y1 (EvgSceneFitter.clampI((c.y0 + c.h) 0 h))))
+            }
+            p = (p + 1)
+        }
+        if (any == false) {
+            return 1000000000000.0
+        }
+        def none (new EvgStrokeCoverage())
+        def e1:double (canvas.regionError(x0 y0 x1 y1 (0 - 1) (0 - 1) none))
+        p = 0
+        while (p < (array_length o.parts)) {
+            def st:EvgBrushStroke (itemAt o.parts p)
+            st.alive = false
+            p = (p + 1)
+        }
+        def e0:double (canvas.regionError(x0 y0 x1 y1 (0 - 1) (0 - 1) none))
+        p = 0
+        while (p < (array_length o.parts)) {
+            def st2:EvgBrushStroke (itemAt o.parts p)
+            st2.alive = (o.shows(p))
+            p = (p + 1)
+        }
+        return ((2.0 * 10000000000.0) - (EvgSceneFitter.clampD((e0 - e1) (0.0 - 1000000000.0) 9000000000.0)))
     }
 
     ; paint only parts with rank < b (b < 0: all)
@@ -2532,9 +2596,14 @@ class EvgSceneFitter {
             while (oi < (array_length scene.objects)) {
                 def o:EvgSceneObject (itemAt scene.objects oi)
                 def p:int 0
+                def counted:boolean false
                 while (p < (array_length o.parts)) {
                     if (((o.isHidden(p)) == false) && ((EvgSceneModel.partLevel(o p)) <= lv)) {
-                        n = (n + 1)
+                        ; a ribbon counts once (one operation)
+                        if ((o.type != "ribbon") || (counted == false)) {
+                            n = (n + 1)
+                        }
+                        counted = true
                     }
                     p = (p + 1)
                 }
@@ -2696,6 +2765,7 @@ class EvgSceneFitter {
         def s:string "  \"stats\": {"
         s = (s + "\"objects\": " + (to_string (array_length scene.objects)))
         s = (s + ", \"primitives\": " + (to_string (scene.visibleCount())))
+        s = (s + ", \"operations\": " + (to_string (scene.opCount())))
         s = (s + ", \"primitivesBuilt\": " + (to_string (scene.partCount())))
         s = (s + ", \"structuralLines\": " + (to_string (scene.countType("sline"))))
         s = (s + ", \"linesTried\": " + (to_string linesTried) + ", \"linesAccepted\": " + (to_string linesAccepted))
@@ -3863,7 +3933,7 @@ class EvgSceneFitter {
         def zi:int ((scene.zOf(o)) + 1)
         while (zi < (array_length scene.objects)) {
             def c:EvgSceneObject (itemAt scene.objects zi)
-            if ((c.parent == o.name) && ((c.type == "region") || (c.type == "brush"))) {
+            if ((c.parent == o.name) && (EvgSceneFitter.isTracedType(c.type))) {
                 zi = (zi + 1)
             } {
                 return zi
@@ -3891,6 +3961,13 @@ class EvgSceneFitter {
             }
         }
         this.traceInner(o m b)
+        if ribbonOn {
+            this.mergeParallel(o)
+        }
+    }
+
+    sfn isTracedType:boolean (t:string) {
+        return ((t == "region") || (t == "brush") || (t == "ribbon"))
     }
 
     fn trySilhouette:boolean (o:EvgSceneObject sil:[int] b:[int]) {
@@ -4138,7 +4215,7 @@ class EvgSceneFitter {
         if (q == o) {
             return true
         }
-        return ((q.parent == o.name) && ((q.type == "region") || (q.type == "brush")))
+        return ((q.parent == o.name) && (EvgSceneFitter.isTracedType(q.type)))
     }
 
     fn traceInner:void (o:EvgSceneObject m:[int] b:[int]) {
@@ -4243,6 +4320,20 @@ class EvgSceneFitter {
             }
             c3 = (c3 + 1)
         }
+        ; the object's non-base picture (a ribbon takes its rims and shine)
+        def nonBase:[int] (EvgStrokeTracer.zerosI((w * h)))
+        j = 0
+        while (j < (array_length idx)) {
+            def q3:int (itemAt idx j)
+            if ((itemAt cl q3) != base) {
+                set nonBase q3 1
+            }
+            j = (j + 1)
+        }
+        def tried:int 0
+        if ribbonOn {
+            tried = (this.traceChains(o candMasks nonBase))
+        }
         ; strongest first: the big patches, then the details on top
         def order:[int]
         j = 0
@@ -4265,13 +4356,11 @@ class EvgSceneFitter {
             set order bi tmp
             a = (a + 1)
         }
-        def tried:int 0
         def oi:int 0
         while ((oi < (array_length order)) && (tried < traceMax)) {
             def pt2:EvgPatch (itemAt candMasks (itemAt order oi))
-            if (this.tryPatch(o pt2)) {
-                tried = (tried + 1)
-            } {
+            if (pt2.used == false) {
+                this.tryPatch(o pt2 nonBase)
                 tried = (tried + 1)
             }
             oi = (oi + 1)
@@ -4280,7 +4369,7 @@ class EvgSceneFitter {
 
     ; one patch of the object's picture as a drawing operation: a thin one
     ; a brush stroke along its spine, a broad one a region
-    fn tryPatch:boolean (o:EvgSceneObject pt:EvgPatch) {
+    fn tryPatch:boolean (o:EvgSceneObject pt:EvgPatch nonBase:[int]) {
         def sf:double scale
         def pm:[int] (EvgStrokeTracer.zerosI((w * h)))
         def i:int 0
@@ -4300,7 +4389,18 @@ class EvgSceneFitter {
         def area:double ((to_double (array_length pt.idx)) / (sf * sf))
         def c:EvgSceneObject (new EvgSceneObject())
         c.removed = true
+        ; a long stroke-like patch is a ribbon (up to 3 source px wide)
+        if (ribbonOn && (this.elongated(pt))) {
+            def one:[EvgPatch]
+            push one pt
+            if (this.tryRibbon(o one nonBase false)) {
+                return true
+            }
+        }
         if ((half <= 1.3) && (area >= (half * 6.0))) {
+            if ribbonOn {
+                return false
+            }
             c = (this.brushOf(o pt pm dt b))
         } {
             c = (this.regionOf(o pm b))
@@ -4515,9 +4615,967 @@ class EvgSceneFitter {
         return last
     }
 
+    ; ----------------------------------------------------------------------
+    ; RibbonStroke: one long intentional stroke for many small patches
+    ; ----------------------------------------------------------------------
+
+    ; the longest path through a patch (two breadth-first sweeps), as
+    ; pixel indices from one end to the other
+    fn longestPath:[int] (pm:[int] b:[int] start:int) {
+        def far1:int (this.farthest(pm b start (EvgStrokeTracer.zerosI(0))))
+        def par:[int] (EvgStrokeTracer.zerosI((w * h)))
+        def far2:int (this.farthest(pm b far1 par))
+        def path:[int]
+        def q:int far2
+        def guard:int 0
+        while ((q != far1) && (guard < (w * h))) {
+            push path q
+            q = ((itemAt par q) - 1)
+            if (q < 0) {
+                guard = (w * h)
+            }
+            guard = (guard + 1)
+        }
+        push path far1
+        return path
+    }
+
+    fn maskOf:[int] (pt:EvgPatch) {
+        def pm:[int] (EvgStrokeTracer.zerosI((w * h)))
+        def i:int 0
+        while (i < (array_length pt.idx)) {
+            set pm (itemAt pt.idx i) 1
+            i = (i + 1)
+        }
+        return pm
+    }
+
+    ; a patch is a stroke piece when it is long and thin: mean width (area
+    ; over path length) at most 3 source px, length at least 2.5
+    fn strokePiece:boolean (pt:EvgPatch) {
+        if ((array_length pt.path) == 0) {
+            def pm:[int] (this.maskOf(pt))
+            def b:[int] (this.maskBox(pm 2))
+            pt.path = (this.longestPath(pm b (itemAt pt.idx 0)))
+        }
+        def L:double (this.pathLength(pt.path))
+        if (L < (2.5 * scale)) {
+            return false
+        }
+        def mw:double ((to_double (array_length pt.idx)) / L)
+        return (mw <= (3.0 * scale))
+    }
+
+    ; a stroke piece at least three times as long as it is wide
+    fn elongated:boolean (pt:EvgPatch) {
+        if ((this.strokePiece(pt)) == false) {
+            return false
+        }
+        def L:double (this.pathLength(pt.path))
+        def mw:double ((to_double (array_length pt.idx)) / (EvgSceneFitter.maxD(L 1.0)))
+        return (L >= (3.0 * mw))
+    }
+
+    fn pathLength:double (path:[int]) {
+        def L:double 0.0
+        def k:int 1
+        while (k < (array_length path)) {
+            def a:int (itemAt path (k - 1))
+            def c:int (itemAt path k)
+            L = (L + (EvgSceneModel.dist((to_double (a % w)) (to_double (to_int (a / w))) (to_double (c % w)) (to_double (to_int (c / w))))))
+            k = (k + 1)
+        }
+        return L
+    }
+
+    ; end point (x y) and outward direction (dx dy) of a path at its start
+    ; (atEnd false) or its end
+    fn pathEnd:[double] (path:[int] atEnd:boolean) {
+        def n:int (array_length path)
+        def back:int (EvgSceneFitter.minI((to_int (3.0 * scale)) (n - 1)))
+        def e:int (itemAt path 0)
+        def q:int (itemAt path back)
+        if atEnd {
+            e = (itemAt path (n - 1))
+            q = (itemAt path ((n - 1) - back))
+        }
+        def ex:double ((to_double (e % w)) + 0.5)
+        def ey:double ((to_double (to_int (e / w))) + 0.5)
+        def dx:double (ex - ((to_double (q % w)) + 0.5))
+        def dy:double (ey - ((to_double (to_int (q / w))) + 0.5))
+        def l:double (EvgSceneFitter.maxD((sqrt ((dx * dx) + (dy * dy))) 0.0001))
+        def out:[double]
+        push out ex
+        push out ey
+        push out (dx / l)
+        push out (dy / l)
+        return out
+    }
+
+    ; Patches of one structural edge, broken up by the colour clustering
+    ; (a trim's shine, a fold, an overlap), chained end to end: the next
+    ; piece starts within 5 source px of the chain's end, ahead of it, and
+    ; runs on in the same direction; colours within 45. Each chain of two
+    ; or more is tried as one ribbon first. Returns the number tried.
+    fn traceChains:int (o:EvgSceneObject pats:[EvgPatch] nonBase:[int]) {
+        def pieces:[EvgPatch]
+        def i:int 0
+        while (i < (array_length pats)) {
+            def pt:EvgPatch (itemAt pats i)
+            if (this.strokePiece(pt)) {
+                push pieces pt
+            }
+            i = (i + 1)
+        }
+        def n:int (array_length pieces)
+        if (n < 2) {
+            return 0
+        }
+        ; longest first as seeds
+        def ord:[int]
+        i = 0
+        while (i < n) {
+            push ord i
+            i = (i + 1)
+        }
+        def a:int 0
+        while (a < n) {
+            def bi:int a
+            def b2:int (a + 1)
+            while (b2 < n) {
+                def pb:EvgPatch (itemAt pieces (itemAt ord b2))
+                def pa:EvgPatch (itemAt pieces (itemAt ord bi))
+                if ((array_length pb.path) > (array_length pa.path)) {
+                    bi = b2
+                }
+                b2 = (b2 + 1)
+            }
+            def tmp:int (itemAt ord a)
+            set ord a (itemAt ord bi)
+            set ord bi tmp
+            a = (a + 1)
+        }
+        def inChain:[int] (EvgStrokeTracer.zerosI(n))
+        def gap:double (5.0 * scale)
+        def tried:int 0
+        def si:int 0
+        while ((si < n) && (tried < traceMax)) {
+            def seed:int (itemAt ord si)
+            if ((itemAt inChain seed) == 0) {
+                set inChain seed 1
+                def chain:[EvgPatch]
+                push chain (itemAt pieces seed)
+                ; grow at the tail, then turn the chain round and grow again
+                def side:int 0
+                while (side < 2) {
+                    def growing:boolean true
+                    while growing {
+                        growing = false
+                        def last:EvgPatch (itemAt chain ((array_length chain) - 1))
+                        def te:[double] (this.pathEnd(last.path true))
+                        def best:int (0 - 1)
+                        def bestRev:boolean false
+                        def bestD:double gap
+                        def j:int 0
+                        while (j < n) {
+                            if ((itemAt inChain j) == 0) {
+                                def cand:EvgPatch (itemAt pieces j)
+                                if ((EvgSceneFitter.rgbDist(cand.r cand.g cand.b last.r last.g last.b)) < 45.0) {
+                                    def ends:int 0
+                                    while (ends < 2) {
+                                        def atEnd:boolean (ends == 1)
+                                        def ce:[double] (this.pathEnd(cand.path atEnd))
+                                        def gx:double ((itemAt ce 0) - (itemAt te 0))
+                                        def gy:double ((itemAt ce 1) - (itemAt te 1))
+                                        def gd:double (sqrt ((gx * gx) + (gy * gy)))
+                                        def ahead:boolean true
+                                        if (gd > (1.5 * scale)) {
+                                            ahead = ((((gx * (itemAt te 2)) + (gy * (itemAt te 3))) / gd) > 0.5)
+                                        }
+                                        ; the piece runs on: its outward direction at the
+                                        ; joined end points back at the chain
+                                        def onward:boolean ((((itemAt ce 2) * (itemAt te 2)) + ((itemAt ce 3) * (itemAt te 3))) < (0.0 - 0.5))
+                                        if (ahead && (onward && (gd < bestD))) {
+                                            best = j
+                                            bestRev = atEnd
+                                            bestD = gd
+                                        }
+                                        ends = (ends + 1)
+                                    }
+                                }
+                            }
+                            j = (j + 1)
+                        }
+                        if (best >= 0) {
+                            def nx:EvgPatch (itemAt pieces best)
+                            if bestRev {
+                                nx.path = (EvgSceneFitter.reversedI(nx.path))
+                            }
+                            push chain nx
+                            set inChain best 1
+                            growing = true
+                        }
+                    }
+                    ; turn round: reverse the order and every path
+                    def rc:[EvgPatch]
+                    def r:int ((array_length chain) - 1)
+                    while (r >= 0) {
+                        def cp:EvgPatch (itemAt chain r)
+                        cp.path = (EvgSceneFitter.reversedI(cp.path))
+                        push rc cp
+                        r = (r - 1)
+                    }
+                    chain = rc
+                    side = (side + 1)
+                }
+                if ((array_length chain) >= 2) {
+                    tried = (tried + 1)
+                    if (this.tryRibbon(o chain nonBase true)) {
+                        chainedRibbons = (chainedRibbons + 1)
+                        chainedPatches = (chainedPatches + (array_length chain))
+                    }
+                    ; when it is not kept the pieces stay candidates of
+                    ; their own (not used), but are not chained again
+                }
+            }
+            si = (si + 1)
+        }
+        return tried
+    }
+
+    fn indexOfPatch:int (v:[EvgPatch] p:EvgPatch) {
+        def i:int 0
+        while (i < (array_length v)) {
+            if ((itemAt v i) == p) {
+                return i
+            }
+            i = (i + 1)
+        }
+        return 0
+    }
+
+    sfn reversedI:[int] (v:[int]) {
+        def out:[int]
+        def i:int ((array_length v) - 1)
+        while (i >= 0) {
+            push out (itemAt v i)
+            i = (i - 1)
+        }
+        return out
+    }
+
+    ; One ribbon through the pieces in order (one piece: its own path).
+    ; Its mask takes the pieces and the object's other non-base pixels
+    ; beside them (rims, shine); across a gap the widths are carried over
+    ; from both sides. Kept when it lowers the error by more than one
+    ; operation; the cross profile stays when it beats a plain ribbon.
+    fn tryRibbon:boolean (o:EvgSceneObject chain:[EvgPatch] nonBase:[int] chained:boolean) {
+        def sf:double scale
+        def pm:[int] (EvgStrokeTracer.zerosI((w * h)))
+        def pts:[int]
+        def sr:double 0.0
+        def sg:double 0.0
+        def sb:double 0.0
+        def tot:double 0.0
+        def c:int 0
+        while (c < (array_length chain)) {
+            def pt:EvgPatch (itemAt chain c)
+            if ((array_length pt.path) == 0) {
+                def pm1:[int] (this.maskOf(pt))
+                pt.path = (this.longestPath(pm1 (this.maskBox(pm1 2)) (itemAt pt.idx 0)))
+            }
+            def i:int 0
+            while (i < (array_length pt.idx)) {
+                set pm (itemAt pt.idx i) 1
+                i = (i + 1)
+            }
+            i = 0
+            while (i < (array_length pt.path)) {
+                push pts (itemAt pt.path i)
+                i = (i + 1)
+            }
+            def ar:double (to_double (array_length pt.idx))
+            sr = (sr + (pt.r * ar))
+            sg = (sg + (pt.g * ar))
+            sb = (sb + (pt.b * ar))
+            tot = (tot + ar)
+            c = (c + 1)
+        }
+        def b:[int] (this.maskBox(pm (to_int (3.0 * sf))))
+        ; grow twice into neighbouring non-base pixels
+        def pass:int 0
+        while (pass < 2) {
+            def add:[int]
+            def y:int (itemAt b 1)
+            while (y < (itemAt b 3)) {
+                def x:int (itemAt b 0)
+                while (x < (itemAt b 2)) {
+                    def q:int ((y * w) + x)
+                    if (((itemAt pm q) == 0) && ((itemAt nonBase q) == 1)) {
+                        if ((this.inMask(pm (x - 1) y)) || ((this.inMask(pm (x + 1) y)) || ((this.inMask(pm x (y - 1))) || (this.inMask(pm x (y + 1)))))) {
+                            push add q
+                        }
+                    }
+                    x = (x + 1)
+                }
+                y = (y + 1)
+            }
+            def ai:int 0
+            while (ai < (array_length add)) {
+                set pm (itemAt add ai) 1
+                ai = (ai + 1)
+            }
+            pass = (pass + 1)
+        }
+        ; samples along the joined path every ~2.5 source px
+        def np:int (array_length pts)
+        if (np < 3) {
+            return false
+        }
+        def cum:[double]
+        push cum 0.0
+        def k:int 1
+        while (k < np) {
+            def a:int (itemAt pts (k - 1))
+            def a2:int (itemAt pts k)
+            push cum ((itemAt cum (k - 1)) + (EvgSceneModel.dist((to_double (a % w)) (to_double (to_int (a / w))) (to_double (a2 % w)) (to_double (to_int (a2 / w))))))
+            k = (k + 1)
+        }
+        def L:double ((itemAt cum (np - 1)) / sf)
+        if (L < 2.0) {
+            return false
+        }
+        def ns:int (EvgSceneFitter.clampI((to_int ((L / 2.5) + 1.0)) 2 32))
+        def sx:[double]
+        def sy:[double]
+        def m:int 0
+        def kk:int 0
+        while (m < ns) {
+            def want:double (((itemAt cum (np - 1)) * (to_double m)) / (to_double (ns - 1)))
+            while ((kk < (np - 1)) && ((itemAt cum (kk + 1)) <= want)) {
+                kk = (kk + 1)
+            }
+            def pi:int (itemAt pts kk)
+            push sx ((to_double (pi % w)) + 0.5)
+            push sy ((to_double (to_int (pi / w))) + 0.5)
+            m = (m + 1)
+        }
+        def wl:[double]
+        def wr:[double]
+        def ok:[int]
+        def nxs:[double]
+        def nys:[double]
+        m = 0
+        while (m < ns) {
+            def ja:int (EvgSceneFitter.clampI((m - 1) 0 (ns - 1)))
+            def jb:int (EvgSceneFitter.clampI((m + 1) 0 (ns - 1)))
+            def tx:double ((itemAt sx jb) - (itemAt sx ja))
+            def ty:double ((itemAt sy jb) - (itemAt sy ja))
+            def tl:double (EvgSceneFitter.maxD((sqrt ((tx * tx) + (ty * ty))) 0.0001))
+            def nx:double ((0.0 - ty) / tl)
+            def ny:double (tx / tl)
+            push nxs nx
+            push nys ny
+            def inside:boolean (this.inMask(pm (floor (itemAt sx m)) (floor (itemAt sy m))))
+            def ra:double (this.reachIn(pm (itemAt sx m) (itemAt sy m) nx ny))
+            def rb:double (this.reachIn(pm (itemAt sx m) (itemAt sy m) (0.0 - nx) (0.0 - ny)))
+            if inside {
+                push ok 1
+            } {
+                push ok 0
+            }
+            push wl (EvgSceneFitter.maxD(ra 0.5))
+            push wr (EvgSceneFitter.maxD(rb 0.5))
+            m = (m + 1)
+        }
+        EvgSceneFitter.fillGaps(wl ok)
+        EvgSceneFitter.fillGaps(wr ok)
+        ; a soft edge between two areas is not a drawn stroke: its colour is
+        ; a blend of the colours on its two sides
+        if (this.isBlendEdge(sx sy nxs nys wl wr (sr / tot) (sg / tot) (sb / tot))) {
+            push traceLog (o.name + ": soft edge, not a stroke")
+            return false
+        }
+        ; the cross profile read from the picture
+        def prof:[double] (this.crossProfile(sx sy nxs nys wl wr))
+        def flip:boolean ((itemAt prof 0) > 0.5)
+        if flip {
+            sx = (EvgSceneFitter.reversedD(sx))
+            sy = (EvgSceneFitter.reversedD(sy))
+            def t1:[double] (EvgSceneFitter.reversedD(wr))
+            wr = (EvgSceneFitter.reversedD(wl))
+            wl = t1
+        }
+        def xy:[double]
+        def xs:[double]
+        def ys:[double]
+        m = 0
+        while (m < ns) {
+            push xy (itemAt sx m)
+            push xy (itemAt sy m)
+            push xs ((itemAt sx m) / sf)
+            push ys ((itemAt sy m) / sf)
+            m = (m + 1)
+        }
+        def cn:[double] (EvgSceneFitter.cornersOf(xy false (0.8 * sf)))
+        def rb2:EvgSceneObject (this.tracedChild(o "ribbon" "ribbon" xs ys cn))
+        if rb2.removed {
+            return false
+        }
+        m = 0
+        while (m < ns) {
+            rb2.param(("l" + (to_string m)) ((itemAt wl m) / sf) 0.25 1)
+            rb2.param(("r" + (to_string m)) ((itemAt wr m) / sf) 0.25 1)
+            m = (m + 1)
+        }
+        ; plain first: one colour, the pieces' mean
+        rb2.setColor("fill" (EvgStrokeTracer.clampByte((sr / tot))) (EvgStrokeTracer.clampByte((sg / tot))) (EvgStrokeTracer.clampByte((sb / tot))))
+        def bb:[int] (this.maskBox(pm (to_int (3.0 * sf))))
+        def e0:double (this.boxError(bb))
+        def zi:int (this.afterTraced(o))
+        this.insertObjectAt(rb2 zi)
+        def e1:double (this.boxError(bb))
+        traceTried = (traceTried + 1)
+        ; then with the profile
+        if ((itemAt prof 1) > 0.5) {
+            this.applyProfile(rb2 prof)
+            this.rebuildOne(rb2)
+            def e2:double (this.boxError(bb))
+            if (e2 < e1) {
+                e1 = e2
+                profiled = (profiled + 1)
+            } {
+                rb2.put("edgeW" 0.0)
+                rb2.put("shadeW" 0.0)
+                rb2.put("shineW" 0.0)
+                rb2.setColor("fill" (EvgStrokeTracer.clampByte((sr / tot))) (EvgStrokeTracer.clampByte((sg / tot))) (EvgStrokeTracer.clampByte((sb / tot))))
+                this.rebuildOne(rb2)
+            }
+        }
+        if ((e0 - e1) > ((primCost * sf) * sf)) {
+            tracedRibbons = (tracedRibbons + 1)
+            def u:int 0
+            while (u < (array_length chain)) {
+                def up:EvgPatch (itemAt chain u)
+                up.used = true
+                u = (u + 1)
+            }
+            if chained {
+                push traceLog (o.name + ": ribbon through " + (to_string (array_length chain)) + " patches, " + (to_string ns) + " samples")
+            }
+            return true
+        }
+        this.removeObjectAt((scene.zOf(rb2)))
+        return false
+    }
+
+    ; the picture beside a stroke on both sides (1.5 source px beyond its
+    ; edge): is the stroke's colour (r g b) between the two, a blend?
+    fn isBlendEdge:boolean (sx:[double] sy:[double] nx:[double] ny:[double] wl:[double] wr:[double] r:double g:double b:double) {
+        def la:[double] (EvgStrokeTracer.zerosD(4))
+        def ra:[double] (EvgStrokeTracer.zerosD(4))
+        def m:int 0
+        while (m < (array_length sx)) {
+            def side:int 0
+            while (side < 2) {
+                def off:double (((itemAt wl m) + (1.5 * scale)) + 0.5)
+                if (side == 1) {
+                    off = (0.0 - (((itemAt wr m) + (1.5 * scale)) + 0.5))
+                }
+                def px:int (floor ((itemAt sx m) + ((itemAt nx m) * off)))
+                def py:int (floor ((itemAt sy m) + ((itemAt ny m) * off)))
+                if ((px >= 0) && ((py >= 0) && ((px < w) && (py < h)))) {
+                    def i:int ((py * w) + px)
+                    def acc:[double] la
+                    if (side == 1) {
+                        acc = ra
+                    }
+                    set acc 0 ((itemAt acc 0) + (itemAt tr i))
+                    set acc 1 ((itemAt acc 1) + (itemAt tg i))
+                    set acc 2 ((itemAt acc 2) + (itemAt tb i))
+                    set acc 3 ((itemAt acc 3) + 1.0)
+                }
+                side = (side + 1)
+            }
+            m = (m + 1)
+        }
+        if (((itemAt la 3) < 1.0) || ((itemAt ra 3) < 1.0)) {
+            return false
+        }
+        def lr:double ((itemAt la 0) / (itemAt la 3))
+        def lg:double ((itemAt la 1) / (itemAt la 3))
+        def lb:double ((itemAt la 2) / (itemAt la 3))
+        def rr:double ((itemAt ra 0) / (itemAt ra 3))
+        def rg:double ((itemAt ra 1) / (itemAt ra 3))
+        def rb:double ((itemAt ra 2) / (itemAt ra 3))
+        def dr:double (rr - lr)
+        def dg:double (rg - lg)
+        def db:double (rb - lb)
+        def d2:double (((dr * dr) + (dg * dg)) + (db * db))
+        if (d2 < 900.0) {
+            return false
+        }
+        def t:double (((((r - lr) * dr) + ((g - lg) * dg)) + ((b - lb) * db)) / d2)
+        if ((t < 0.12) || (t > 0.88)) {
+            return false
+        }
+        def er:double ((lr + (dr * t)) - r)
+        def eg:double ((lg + (dg * t)) - g)
+        def eb:double ((lb + (db * t)) - b)
+        return ((sqrt (((er * er) + (eg * eg)) + (eb * eb))) < 14.0)
+    }
+
+    ; widths at samples outside the mask (a gap between pieces) are carried
+    ; over linearly from the nearest measured samples on both sides
+    sfn fillGaps:void (v:[double] ok:[int]) {
+        def n:int (array_length v)
+        def i:int 0
+        while (i < n) {
+            if ((itemAt ok i) == 0) {
+                def a:int (i - 1)
+                while ((a >= 0) && ((itemAt ok a) == 0)) {
+                    a = (a - 1)
+                }
+                def b:int (i + 1)
+                while ((b < n) && ((itemAt ok b) == 0)) {
+                    b = (b + 1)
+                }
+                if ((a >= 0) && (b < n)) {
+                    def f:double ((to_double (i - a)) / (to_double (b - a)))
+                    set v i (((itemAt v a) * (1.0 - f)) + ((itemAt v b) * f))
+                } {
+                    if (a >= 0) {
+                        set v i (itemAt v a)
+                    }
+                    if (b < n) {
+                        set v i (itemAt v b)
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+    }
+
+    sfn reversedD:[double] (v:[double]) {
+        def out:[double]
+        def i:int ((array_length v) - 1)
+        while (i >= 0) {
+            push out (itemAt v i)
+            i = (i - 1)
+        }
+        return out
+    }
+
+    ; The picture across the ribbon in 8 bins (0 at the wl edge), averaged
+    ; along its length. out = [flip, any, edgeW, shadeW, shineAt, shineW,
+    ; then r g b of fill, edge, shade, shine]. flip 1: the darker side is
+    ; the wl side (the ribbon is turned round so the shade band is on wr).
+    fn crossProfile:[double] (sx:[double] sy:[double] nx:[double] ny:[double] wl:[double] wr:[double]) {
+        def B:int 8
+        def ar:[double] (EvgStrokeTracer.zerosD(B))
+        def ag:[double] (EvgStrokeTracer.zerosD(B))
+        def ab:[double] (EvgStrokeTracer.zerosD(B))
+        def an:[double] (EvgStrokeTracer.zerosD(B))
+        def m:int 0
+        while (m < (array_length sx)) {
+            def a:double (itemAt wl m)
+            def bw:double (itemAt wr m)
+            def k:int 0
+            while (k < B) {
+                def s:double (((to_double k) + 0.5) / (to_double B))
+                def off:double (a - (s * (a + bw)))
+                def px:int (floor ((itemAt sx m) + ((itemAt nx m) * off)))
+                def py:int (floor ((itemAt sy m) + ((itemAt ny m) * off)))
+                if ((px >= 0) && ((py >= 0) && ((px < w) && (py < h)))) {
+                    def i:int ((py * w) + px)
+                    set ar k ((itemAt ar k) + (itemAt tr i))
+                    set ag k ((itemAt ag k) + (itemAt tg i))
+                    set ab k ((itemAt ab k) + (itemAt tb i))
+                    set an k ((itemAt an k) + 1.0)
+                }
+                k = (k + 1)
+            }
+            m = (m + 1)
+        }
+        def lum:[double]
+        def k2:int 0
+        while (k2 < B) {
+            def cn:double (EvgSceneFitter.maxD((itemAt an k2) 1.0))
+            set ar k2 ((itemAt ar k2) / cn)
+            set ag k2 ((itemAt ag k2) / cn)
+            set ab k2 ((itemAt ab k2) / cn)
+            push lum ((((itemAt ar k2) * 0.3) + ((itemAt ag k2) * 0.59)) + ((itemAt ab k2) * 0.11))
+            k2 = (k2 + 1)
+        }
+        ; base: the inner bin of median brightness
+        def inner:[int]
+        k2 = 1
+        while (k2 < (B - 1)) {
+            push inner k2
+            k2 = (k2 + 1)
+        }
+        def sorted:[int] (EvgSceneFitter.sortByD(inner lum))
+        def bi:int (itemAt sorted (to_int ((array_length sorted) / 2)))
+        def lb:double (itemAt lum bi)
+        def out:[double]
+        ; darker side: wl bins 1..2 against wr bins 5..6
+        def lw:double (((itemAt lum 1) + (itemAt lum 2)) * 0.5)
+        def rw:double (((itemAt lum (B - 3)) + (itemAt lum (B - 2))) * 0.5)
+        def flip:boolean ((lw < (lb - 20.0)) && (lw < (rw - 15.0)))
+        def at:[int]
+        k2 = 0
+        while (k2 < B) {
+            if flip {
+                push at ((B - 1) - k2)
+            } {
+                push at k2
+            }
+            k2 = (k2 + 1)
+        }
+        def any:boolean false
+        ; edge rims: both outer bins clearly darker
+        def edgeW:double 0.0
+        def eo:int (itemAt at 0)
+        def ei:int (itemAt at (B - 1))
+        def lo:double (((itemAt lum eo) + (itemAt lum ei)) * 0.5)
+        if (lo < (lb - 30.0)) {
+            edgeW = 0.15
+            any = true
+        }
+        ; shade at the (new) wr side
+        def shadeW:double 0.0
+        def s1:int (itemAt at (B - 3))
+        def s2:int (itemAt at (B - 2))
+        def ls:double (((itemAt lum s1) + (itemAt lum s2)) * 0.5)
+        if (ls < (lb - 20.0)) {
+            shadeW = 0.33
+            any = true
+        }
+        ; shine: the brightest inner bin, clearly lighter
+        def hb:int (itemAt at 1)
+        k2 = 1
+        while (k2 < (B - 1)) {
+            if ((itemAt lum (itemAt at k2)) > (itemAt lum hb)) {
+                hb = (itemAt at k2)
+            }
+            k2 = (k2 + 1)
+        }
+        def shineAt:double 0.5
+        def shineW:double 0.0
+        if ((itemAt lum hb) > (lb + 25.0)) {
+            def pos:int 0
+            k2 = 0
+            while (k2 < B) {
+                if ((itemAt at k2) == hb) {
+                    pos = k2
+                }
+                k2 = (k2 + 1)
+            }
+            def sAt:double (((to_double pos) + 0.5) / (to_double B))
+            shineAt = (EvgSceneFitter.clampD(((sAt - edgeW) / (1.0 - (2.0 * edgeW))) 0.0 1.0))
+            shineW = 0.2
+            any = true
+        }
+        if flip {
+            push out 1.0
+        } {
+            push out 0.0
+        }
+        if any {
+            push out 1.0
+        } {
+            push out 0.0
+        }
+        push out edgeW
+        push out shadeW
+        push out shineAt
+        push out shineW
+        push out (itemAt ar bi)
+        push out (itemAt ag bi)
+        push out (itemAt ab bi)
+        def ec:double (EvgSceneFitter.maxD(((itemAt an eo) + (itemAt an ei)) 1.0))
+        push out ((((itemAt ar eo) * (itemAt an eo)) + ((itemAt ar ei) * (itemAt an ei))) / ec)
+        push out ((((itemAt ag eo) * (itemAt an eo)) + ((itemAt ag ei) * (itemAt an ei))) / ec)
+        push out ((((itemAt ab eo) * (itemAt an eo)) + ((itemAt ab ei) * (itemAt an ei))) / ec)
+        push out (((itemAt ar s1) + (itemAt ar s2)) * 0.5)
+        push out (((itemAt ag s1) + (itemAt ag s2)) * 0.5)
+        push out (((itemAt ab s1) + (itemAt ab s2)) * 0.5)
+        push out (itemAt ar hb)
+        push out (itemAt ag hb)
+        push out (itemAt ab hb)
+        return out
+    }
+
+    ; indices sorted by v[index] ascending
+    sfn sortByD:[int] (ix:[int] v:[double]) {
+        def out:[int]
+        def i:int 0
+        while (i < (array_length ix)) {
+            push out (itemAt ix i)
+            i = (i + 1)
+        }
+        def a:int 0
+        while (a < (array_length out)) {
+            def b:int (a + 1)
+            while (b < (array_length out)) {
+                if ((itemAt v (itemAt out b)) < (itemAt v (itemAt out a))) {
+                    def t:int (itemAt out a)
+                    set out a (itemAt out b)
+                    set out b t
+                }
+                b = (b + 1)
+            }
+            a = (a + 1)
+        }
+        return out
+    }
+
+    fn applyProfile:void (r:EvgSceneObject prof:[double]) {
+        r.put("edgeW" (itemAt prof 2))
+        r.put("shadeW" (itemAt prof 3))
+        r.put("shineAt" (itemAt prof 4))
+        r.put("shineW" (itemAt prof 5))
+        r.setColor("fill" (EvgStrokeTracer.clampByte((itemAt prof 6))) (EvgStrokeTracer.clampByte((itemAt prof 7))) (EvgStrokeTracer.clampByte((itemAt prof 8))))
+        r.setColor("edge" (EvgStrokeTracer.clampByte((itemAt prof 9))) (EvgStrokeTracer.clampByte((itemAt prof 10))) (EvgStrokeTracer.clampByte((itemAt prof 11))))
+        r.setColor("shade" (EvgStrokeTracer.clampByte((itemAt prof 12))) (EvgStrokeTracer.clampByte((itemAt prof 13))) (EvgStrokeTracer.clampByte((itemAt prof 14))))
+        r.setColor("shine" (EvgStrokeTracer.clampByte((itemAt prof 15))) (EvgStrokeTracer.clampByte((itemAt prof 16))) (EvgStrokeTracer.clampByte((itemAt prof 17))))
+        r.setColor("edge2" (EvgStrokeTracer.clampByte((itemAt prof 9))) (EvgStrokeTracer.clampByte((itemAt prof 10))) (EvgStrokeTracer.clampByte((itemAt prof 11))))
+        r.setColor("fill2" (EvgStrokeTracer.clampByte((itemAt prof 6))) (EvgStrokeTracer.clampByte((itemAt prof 7))) (EvgStrokeTracer.clampByte((itemAt prof 8))))
+        r.setColor("shade2" (EvgStrokeTracer.clampByte((itemAt prof 12))) (EvgStrokeTracer.clampByte((itemAt prof 13))) (EvgStrokeTracer.clampByte((itemAt prof 14))))
+        r.setColor("shine2" (EvgStrokeTracer.clampByte((itemAt prof 15))) (EvgStrokeTracer.clampByte((itemAt prof 16))) (EvgStrokeTracer.clampByte((itemAt prof 17))))
+    }
+
+    ; After the colour refit a band must still be what its profile says:
+    ; a rim darker than the base, a shade darker, a shine lighter. A band
+    ; that turned into a halo of the colour around the ribbon goes.
+    fn tidyRibbons:void () {
+        def changed:boolean false
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if ((o.type == "ribbon") && (o.removed == false)) {
+                def lf:double (this.partLum(o "fill"))
+                def ch:boolean false
+                if (((o.get("edgeW")) > 0.02) && ((this.partLum(o "edge")) > (lf - 20.0))) {
+                    o.put("edgeW" 0.0)
+                    ch = true
+                }
+                if (((o.get("shadeW")) > 0.02) && ((this.partLum(o "shade")) > (lf - 12.0))) {
+                    o.put("shadeW" 0.0)
+                    ch = true
+                }
+                if (((o.get("shineW")) > 0.02) && ((this.partLum(o "shine")) < (lf + 12.0))) {
+                    o.put("shineW" 0.0)
+                    ch = true
+                }
+                if ch {
+                    this.rebuildOne(o)
+                    changed = true
+                }
+            }
+            i = (i + 1)
+        }
+        if changed {
+            this.refitColours()
+        }
+    }
+
+    fn partLum:double (o:EvgSceneObject nm:string) {
+        def p:int (o.partIndex(nm))
+        return ((((to_double (itemAt o.partR p)) * 0.3) + ((to_double (itemAt o.partG p)) * 0.59)) + ((to_double (itemAt o.partB p)) * 0.11))
+    }
+
+    ; the spine of a traced stroke in source px, resampled to k points
+    ; (x y …, then its length)
+    fn spineOf:[double] (o:EvgSceneObject k:int) {
+        def par:EvgSceneObject (scene.find(o.parent))
+        def n:int (EvgSceneModel.pointCount(o))
+        def xs:[double]
+        def ys:[double]
+        def i:int 0
+        while (i < n) {
+            def m:[double] (EvgSceneModel.mapUV(par (o.get(("p" + (to_string i) + "x"))) (o.get(("p" + (to_string i) + "y"))) scale))
+            push xs (itemAt m 0)
+            push ys (itemAt m 1)
+            i = (i + 1)
+        }
+        def cum:[double]
+        push cum 0.0
+        i = 1
+        while (i < n) {
+            push cum ((itemAt cum (i - 1)) + (EvgSceneModel.dist((itemAt xs (i - 1)) (itemAt ys (i - 1)) (itemAt xs i) (itemAt ys i))))
+            i = (i + 1)
+        }
+        def out:[double]
+        def L:double (itemAt cum (n - 1))
+        def j:int 0
+        def seg:int 0
+        while (j < k) {
+            def want:double ((L * (to_double j)) / (to_double (k - 1)))
+            while ((seg < (n - 2)) && ((itemAt cum (seg + 1)) < want)) {
+                seg = (seg + 1)
+            }
+            def d:double (EvgSceneFitter.maxD(((itemAt cum (seg + 1)) - (itemAt cum seg)) 0.0001))
+            def f:double (EvgSceneFitter.clampD(((want - (itemAt cum seg)) / d) 0.0 1.0))
+            push out ((itemAt xs seg) + (((itemAt xs (seg + 1)) - (itemAt xs seg)) * f))
+            push out ((itemAt ys seg) + (((itemAt ys (seg + 1)) - (itemAt ys seg)) * f))
+            j = (j + 1)
+        }
+        push out L
+        return out
+    }
+
+    fn meanWidth:double (o:EvgSceneObject) {
+        def wl:[double] (EvgSceneModel.listOf(o "l"))
+        def wr:[double] (EvgSceneModel.listOf(o "r"))
+        def s:double 0.0
+        def i:int 0
+        while (i < (array_length wl)) {
+            s = ((s + (itemAt wl i)) + (itemAt wr i))
+            i = (i + 1)
+        }
+        return (s / (EvgSceneFitter.maxD((to_double (array_length wl)) 1.0)))
+    }
+
+    ; Repeated, parallel strokes of one object (a double trim, stripes):
+    ; two ribbons of about the same length, width and colour whose spines
+    ; keep one offset (spread under 0.8 source px, at least 1.5 apart)
+    ; become one ribbon drawn twice. Kept when the picture is not worse by
+    ; more than the operation it saves.
+    fn mergeParallel:void (o:EvgSceneObject) {
+        def sf:double scale
+        def rs:[EvgSceneObject]
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def q:EvgSceneObject (itemAt scene.objects i)
+            if ((q.type == "ribbon") && ((q.parent == o.name) && (((q.get("rep")) < 0.5) && (q.removed == false)))) {
+                push rs q
+            }
+            i = (i + 1)
+        }
+        def K:int 8
+        def a:int 0
+        while (a < (array_length rs)) {
+            def A:EvgSceneObject (itemAt rs a)
+            def b:int (a + 1)
+            while ((b < (array_length rs)) && (A.removed == false) && ((A.get("rep")) < 0.5)) {
+                def B2:EvgSceneObject (itemAt rs b)
+                if ((B2.removed == false) && ((B2.get("rep")) < 0.5)) {
+                    this.tryParallel(o A B2 K)
+                }
+                b = (b + 1)
+            }
+            a = (a + 1)
+        }
+    }
+
+    fn tryParallel:boolean (o:EvgSceneObject A:EvgSceneObject B2:EvgSceneObject K:int) {
+        def sf:double scale
+        def sa:[double] (this.spineOf(A K))
+        def sb:[double] (this.spineOf(B2 K))
+        def La:double (itemAt sa (K * 2))
+        def Lb:double (itemAt sb (K * 2))
+        if ((La < 3.0) || ((Lb < (0.75 * La)) || (Lb > (1.33 * La)))) {
+            return false
+        }
+        def wa:double (this.meanWidth(A))
+        def wb:double (this.meanWidth(B2))
+        if ((wb < (0.6 * wa)) || (wb > (1.6 * wa))) {
+            return false
+        }
+        def fa:int (A.partIndex("fill"))
+        def fb:int (B2.partIndex("fill"))
+        if ((EvgSceneFitter.rgbDist((to_double (itemAt A.partR fa)) (to_double (itemAt A.partG fa)) (to_double (itemAt A.partB fa)) (to_double (itemAt B2.partR fb)) (to_double (itemAt B2.partG fb)) (to_double (itemAt B2.partB fb)))) > 35.0) {
+            return false
+        }
+        ; both directions; the one with the smaller spread
+        def bestSpread:double 1000000.0
+        def bdx:double 0.0
+        def bdy:double 0.0
+        def dir:int 0
+        while (dir < 2) {
+            def mx:double 0.0
+            def my:double 0.0
+            def j:int 0
+            while (j < K) {
+                def jb:int j
+                if (dir == 1) {
+                    jb = ((K - 1) - j)
+                }
+                mx = (mx + ((itemAt sb (jb * 2)) - (itemAt sa (j * 2))))
+                my = (my + ((itemAt sb ((jb * 2) + 1)) - (itemAt sa ((j * 2) + 1))))
+                j = (j + 1)
+            }
+            mx = (mx / (to_double K))
+            my = (my / (to_double K))
+            def sp:double 0.0
+            j = 0
+            while (j < K) {
+                def jb2:int j
+                if (dir == 1) {
+                    jb2 = ((K - 1) - j)
+                }
+                def ex:double (((itemAt sb (jb2 * 2)) - (itemAt sa (j * 2))) - mx)
+                def ey:double (((itemAt sb ((jb2 * 2) + 1)) - (itemAt sa ((j * 2) + 1))) - my)
+                sp = (EvgSceneFitter.maxD(sp (sqrt ((ex * ex) + (ey * ey)))))
+                j = (j + 1)
+            }
+            if (sp < bestSpread) {
+                bestSpread = sp
+                bdx = mx
+                bdy = my
+            }
+            dir = (dir + 1)
+        }
+        def off:double (sqrt ((bdx * bdx) + (bdy * bdy)))
+        if ((bestSpread > 0.8) || (off < 1.5)) {
+            return false
+        }
+        ; the offset in the owner's frame at A's middle
+        def par:EvgSceneObject (scene.find(A.parent))
+        def mid:int (to_int (K / 2))
+        def mxp:double (itemAt sa (mid * 2))
+        def myp:double (itemAt sa ((mid * 2) + 1))
+        def wx:[double]
+        def wy:[double]
+        push wx mxp
+        push wy myp
+        push wx (mxp + bdx)
+        push wy (myp + bdy)
+        def uv:[double] (this.uvPoints(par wx wy))
+        if ((array_length uv) < 4) {
+            return false
+        }
+        def b1:[int] (this.boxOf(A (to_int (3.0 * sf))))
+        def b3:[int] (this.unionBox(b1 (this.boxOf(B2 (to_int (3.0 * sf))))))
+        def e0:double (this.boxError(b3))
+        A.put("rep" 1.0)
+        A.put("ru" ((itemAt uv 2) - (itemAt uv 0)))
+        A.put("rv" ((itemAt uv 3) - (itemAt uv 1)))
+        this.rebuildOne(A)
+        def zb:int (scene.zOf(B2))
+        this.removeObjectAt(zb)
+        def e1:double (this.boxError(b3))
+        if (e1 <= (e0 + ((primCost * sf) * sf))) {
+            parallelMerged = (parallelMerged + 1)
+            push traceLog (o.name + ": " + B2.name + " drawn as a parallel copy of " + A.name)
+            B2.removed = true
+            return true
+        }
+        ; undo
+        A.put("rep" 0.0)
+        A.put("ru" 0.0)
+        A.put("rv" 0.0)
+        this.rebuildOne(A)
+        B2.removed = false
+        this.insertObjectAt(B2 zb)
+        return false
+    }
+
     fn traceJson:string () {
         def s:string "  \"trace\": {"
         s = (s + "\"silhouettes\": " + (to_string tracedSil) + ", \"regions\": " + (to_string tracedRegions) + ", \"brushes\": " + (to_string tracedBrushes) + ", \"tried\": " + (to_string traceTried))
+        s = (s + ", \"ribbons\": " + (to_string tracedRibbons) + ", \"chainedRibbons\": " + (to_string chainedRibbons) + ", \"chainedPatches\": " + (to_string chainedPatches) + ", \"profiled\": " + (to_string profiled) + ", \"parallelMerged\": " + (to_string parallelMerged))
         s = (s + ", \"log\": [")
         def i:int 0
         while (i < (array_length traceLog)) {
@@ -4535,6 +5593,10 @@ class EvgSceneFitter {
 ; one connected patch of a colour cluster inside an object
 class EvgPatch {
     def idx:[int]
+    ; set when a ribbon explains it
+    def used:boolean false
+    ; its longest path (pixel indices), filled on demand
+    def path:[int]
     def r:double 0.0
     def g:double 0.0
     def b:double 0.0

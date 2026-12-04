@@ -41,6 +41,8 @@ class EvgSceneFitterTest {
         test.testContourOfARectangle(t)
         test.testTracedSilhouetteKeepsCorners(t)
         test.testTracedStrokesFollowTheirOwner(t)
+        test.testRibbonProfileAndCopy(t)
+        test.testParallelStripesBecomeOneRibbon(t)
         t.summary()
     }
 
@@ -626,5 +628,68 @@ class EvgSceneFitterTest {
             k = (k + 1)
         }
         return best
+    }
+    ; a RibbonStroke: one operation, a band per profile part, a parallel
+    ; copy, all in the owner's frame
+    fn testRibbonProfileAndCopy:void (t:EvgTest) {
+        def text:string "head h - cx=20 cy=20 rx=10 ry=12\nribbon trim h pts=-0.5,0.2;0,0.2;0.5,0.2 wl=1,1,1 wr=1,1,1 cn=0,0,0 edgeW=0.2 shadeW=0.3 shineAt=0.5 shineW=0.2 rep=1 ru=0 rv=0.25\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("ribbon round trip" (again.toText()) (sc.toText()))
+        sc.buildAll(1.0)
+        def rb:EvgSceneObject (sc.find("trim"))
+        t.eqInt("eight bands built" (array_length rb.parts) 8)
+        t.eqInt("one operation, eight paths" ((sc.visibleCount()) - (sc.opCount())) 7)
+        ; the spine at y 22.4, wl along +y (1 px), rims 0.2 of the width
+        def ed:EvgBrushStroke (itemAt rb.parts (rb.partIndex("edge")))
+        def fl:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        def sh:EvgBrushStroke (itemAt rb.parts (rb.partIndex("shade")))
+        def f2:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill2")))
+        t.ok("edge spans the full width" ((EvgSceneFitterTest.nearest(ed 20.0 23.4)) < 0.3))
+        t.ok("fill sits inside the rims" ((EvgSceneFitterTest.nearest(fl 20.0 23.0)) < 0.3))
+        t.ok("shade on the wr side" ((EvgSceneFitterTest.nearest(sh 20.0 21.8)) < 0.3))
+        t.ok("copy offset by rv in the owner's frame" ((EvgSceneFitterTest.nearest(f2 20.0 26.0)) < 0.3))
+        sc.setParam("h" "cx" 23.0)
+        def f3:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill2")))
+        t.ok("copy moves with the owner" ((EvgSceneFitterTest.nearest(f3 23.0 26.0)) < 0.3))
+        sc.setParam("trim" "shineW" 0.0)
+        t.ok("a band left out is not painted" ((rb.shows((rb.partIndex("shine")))) == false))
+        t.ok("and not written as hidden" ((indexOf (sc.toText()) "hide=") < 0))
+    }
+
+    ; two parallel stripes of one colour on one object: one ribbon drawn
+    ; twice (one drawing operation)
+    fn testParallelStripesBecomeOneRibbon:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(80 80)
+        def y:int 0
+        while (y < 80) {
+            def x:int 0
+            while (x < 80) {
+                img.setPixelRGB(x y 240 238 245)
+                def dx:int (x - 40)
+                def dy:int (y - 40)
+                if (((dx * dx) + (dy * dy)) <= 900) {
+                    img.setPixelRGB(x y 90 60 130)
+                    ; stripes along x = y * 0.76 + c, 3 px wide, 8 px apart
+                    if ((y >= 24) && (y <= 58)) {
+                        def u:double ((to_double x) - ((to_double (y - 24)) * 0.76))
+                        if (((u >= 21.0) && (u < 24.0)) || ((u >= 29.0) && (u < 32.0))) {
+                            img.setPixelRGB(x y 220 170 60)
+                        }
+                    }
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def sc:EvgScene (EvgScene.parse("ellipse body - cx=40 cy=40 rx=29 ry=29 color=#5a3c82\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 3))
+        f.rounds = 2
+        f.searchLinesOn = false
+        f.simplifyOn = false
+        f.fit()
+        t.eqInt("the second stripe is a copy" f.parallelMerged 1)
+        t.eqInt("one ribbon left" (sc.countType("ribbon")) 1)
     }
 }

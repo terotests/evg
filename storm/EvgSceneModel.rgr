@@ -271,6 +271,29 @@ class EvgScene {
         return n
     }
 
+    ; drawing operations painted: one per painted primitive, a ribbon one
+    ; for all its bands (visibleCount is the number of paths)
+    fn opCount:int () {
+        def n:int 0
+        def i:int 0
+        while (i < (array_length objects)) {
+            def o:EvgSceneObject (itemAt objects i)
+            def p:int 0
+            def counted:boolean false
+            while ((p < (array_length o.partNames)) && (o.removed == false)) {
+                if (o.shows(p)) {
+                    if ((o.type != "ribbon") || (counted == false)) {
+                        n = (n + 1)
+                    }
+                    counted = true
+                }
+                p = (p + 1)
+            }
+            i = (i + 1)
+        }
+        return n
+    }
+
     ; control points of the painted primitives (before resampling)
     fn controlPoints:int () {
         def n:int 0
@@ -656,7 +679,7 @@ class EvgScene {
             def rs:string ""
             def hp:int 0
             while (hp < (array_length o.partNames)) {
-                if ((o.isHidden(hp)) && ((itemAt o.partNames hp) != "ink")) {
+                if ((o.isHidden(hp)) && (((itemAt o.partNames hp) != "ink") && ((EvgSceneModel.isAbsent(o hp)) == false))) {
                     if ((strlen hs) > 0) {
                         hs = (hs + ",")
                     }
@@ -1156,6 +1179,33 @@ class EvgSceneModel {
             ; turn of the spine (an angular trim)
             o.part("line" 40 30 30)
         }
+        if (t == "ribbon") {
+            ; RibbonStroke: one traced motion (a collar edge, a seam, a trim)
+            ; with a profile across it. Spine pts in the owner's frame, half
+            ; widths wl / wr per point (source px), cn=1 an angular turn.
+            ; Across the width (s 0 at the wl edge .. 1 at the wr edge):
+            ; edge = outline rim on both sides (edgeW of the width each),
+            ; fill = the base colour between the rims, shade = a band at
+            ; the wr side (shadeW of the inner width), shine = a band
+            ; centred at shineAt (shineW of the inner width). rep=1 draws
+            ; the same ribbon again offset by (ru, rv) in the owner's frame
+            ; (a parallel trim). One drawing operation, up to 8 paths.
+            o.param("edgeW" 0.0 0.0 0)
+            o.param("shadeW" 0.0 0.0 0)
+            o.param("shineAt" 0.5 0.0 0)
+            o.param("shineW" 0.0 0.0 0)
+            o.param("rep" 0.0 0.0 0)
+            o.param("ru" 0.0 0.0 0)
+            o.param("rv" 0.0 0.0 0)
+            o.part("edge" 40 30 30)
+            o.part("fill" 200 160 80)
+            o.part("shade" 120 90 50)
+            o.part("shine" 250 230 170)
+            o.part("edge2" 40 30 30)
+            o.part("fill2" 200 160 80)
+            o.part("shade2" 120 90 50)
+            o.part("shine2" 250 230 170)
+        }
         if (t == "sline") {
             ; StructuralLine: an open brush stroke of variable width whose
             ; points pts=u,v;… live in the owner's (parent's) own frame, so
@@ -1294,7 +1344,11 @@ class EvgSceneModel {
 
     ; a part that is not there at all (an object without an ink contour)
     sfn isAbsent:boolean (o:EvgSceneObject p:int) {
-        if ((itemAt o.partNames p) != "ink") {
+        def nm:string (itemAt o.partNames p)
+        if (o.type == "ribbon") {
+            return (EvgSceneModel.ribbonAbsent(o nm))
+        }
+        if (nm != "ink") {
             return false
         }
         return ((o.get("ink")) < 0.3)
@@ -1302,7 +1356,7 @@ class EvgSceneModel {
 
     ; types whose points live in their owner's frame
     sfn isFramed:boolean (t:string) {
-        return ((t == "sline") || (t == "region") || (t == "brush"))
+        return ((t == "sline") || (t == "region") || (t == "brush") || (t == "ribbon"))
     }
 
     ; Catmull-Rom through the points (world), sharp at corner points: a
@@ -1452,6 +1506,137 @@ class EvgSceneModel {
         }
         s.resample(1.0)
         push o.parts s
+    }
+
+    ; a band of a ribbon that its profile leaves out
+    sfn ribbonAbsent:boolean (o:EvgSceneObject nm:string) {
+        def second:boolean ((nm == "edge2") || (nm == "fill2") || (nm == "shade2") || (nm == "shine2"))
+        if (second && ((o.get("rep")) < 0.5)) {
+            return true
+        }
+        if ((nm == "edge") || (nm == "edge2")) {
+            return ((o.get("edgeW")) < 0.02)
+        }
+        if ((nm == "shade") || (nm == "shade2")) {
+            return ((o.get("shadeW")) < 0.02)
+        }
+        if ((nm == "shine") || (nm == "shine2")) {
+            return ((o.get("shineW")) < 0.02)
+        }
+        return false
+    }
+
+    ; RibbonStroke: spine through the uv points (corner-preserving), then
+    ; one closed band per profile part between two fractions of the width
+    sfn buildRibbon:void (o:EvgSceneObject par:EvgSceneObject sc:double) {
+        def n:int (EvgSceneModel.pointCount(o))
+        def cn:[double] (EvgSceneModel.listOf(o "c"))
+        def wl:[double] (EvgSceneModel.listOf(o "l"))
+        def wr:[double] (EvgSceneModel.listOf(o "r"))
+        def e:double (EvgSceneModel.clampD((o.get("edgeW")) 0.0 0.45))
+        def inner:double (1.0 - (2.0 * e))
+        def sw:double (EvgSceneModel.clampD((o.get("shadeW")) 0.0 1.0))
+        def sa:double (EvgSceneModel.clampD((o.get("shineAt")) 0.0 1.0))
+        def hw:double (EvgSceneModel.clampD((o.get("shineW")) 0.0 1.0))
+        def copy:int 0
+        while (copy < 2) {
+            def du:double 0.0
+            def dv:double 0.0
+            if (copy == 1) {
+                du = (o.get("ru"))
+                dv = (o.get("rv"))
+            }
+            def xs:[double]
+            def ys:[double]
+            def k:int 0
+            while (k < n) {
+                def m:[double] (EvgSceneModel.mapUV(par ((o.get(("p" + (to_string k) + "x"))) + du) ((o.get(("p" + (to_string k) + "y"))) + dv) sc))
+                push xs (itemAt m 0)
+                push ys (itemAt m 1)
+                k = (k + 1)
+            }
+            def px:[double]
+            def py:[double]
+            def pt:[double]
+            if (n >= 2) {
+                EvgSceneModel.cornerSpline(xs ys cn false px py pt)
+            } {
+                push px 0.0
+                push py 0.0
+                push pt 0.0
+            }
+            ; edge (full width), fill, shade, shine
+            push o.parts (EvgSceneModel.ribbonBand(px py pt wl wr 0.0 1.0 sc))
+            push o.parts (EvgSceneModel.ribbonBand(px py pt wl wr e (1.0 - e) sc))
+            push o.parts (EvgSceneModel.ribbonBand(px py pt wl wr ((1.0 - e) - (sw * inner)) (1.0 - e) sc))
+            def c:double (e + (sa * inner))
+            push o.parts (EvgSceneModel.ribbonBand(px py pt wl wr (c - ((hw * inner) * 0.5)) (c + ((hw * inner) * 0.5)) sc))
+            copy = (copy + 1)
+        }
+        def p:int 0
+        while (p < (array_length o.partNames)) {
+            ; a ribbon's bands are its profile (hide= does not apply)
+            if (EvgSceneModel.ribbonAbsent(o (itemAt o.partNames p))) {
+                set o.hidden p 1
+            } {
+                set o.hidden p 0
+            }
+            p = (p + 1)
+        }
+    }
+
+    ; the closed band between fractions s0 and s1 of a ribbon's width
+    ; (0 = the wl edge, 1 = the wr edge)
+    sfn ribbonBand:EvgBrushStroke (px:[double] py:[double] pt:[double] wl:[double] wr:[double] s0:double s1:double sc:double) {
+        def s (new EvgBrushStroke())
+        s.closed = true
+        def m2:int (array_length px)
+        def ax:[double]
+        def ay:[double]
+        def bx:[double]
+        def by:[double]
+        def j:int 0
+        while (j < m2) {
+            def ja:int (j - 1)
+            def jb:int (j + 1)
+            if (ja < 0) {
+                ja = 0
+            }
+            if (jb > (m2 - 1)) {
+                jb = (m2 - 1)
+            }
+            def tx:double ((itemAt px jb) - (itemAt px ja))
+            def ty:double ((itemAt py jb) - (itemAt py ja))
+            def tl:double (sqrt ((tx * tx) + (ty * ty)))
+            if (tl < 0.0001) {
+                tl = 0.0001
+            }
+            def nx:double ((0.0 - ty) / tl)
+            def ny:double (tx / tl)
+            def u:double (itemAt pt j)
+            def a:double (EvgSceneModel.nonNeg((EvgSceneModel.listAtIndex(wl u))))
+            def b:double (EvgSceneModel.nonNeg((EvgSceneModel.listAtIndex(wr u))))
+            ; offset along +n: a at s = 0, -b at s = 1
+            def o0:double (a - (s0 * (a + b)))
+            def o1:double (a - (s1 * (a + b)))
+            push ax ((itemAt px j) + (nx * o0))
+            push ay ((itemAt py j) + (ny * o0))
+            push bx ((itemAt px j) + (nx * o1))
+            push by ((itemAt py j) + (ny * o1))
+            j = (j + 1)
+        }
+        j = 0
+        while (j < m2) {
+            s.addPoint(((itemAt ax j) * sc) ((itemAt ay j) * sc))
+            j = (j + 1)
+        }
+        j = (m2 - 1)
+        while (j >= 0) {
+            s.addPoint(((itemAt bx j) * sc) ((itemAt by j) * sc))
+            j = (j - 1)
+        }
+        s.resample(1.0)
+        return s
     }
 
     ; a list at a fractional index (linear between entries, ends held)
@@ -1672,6 +1857,9 @@ class EvgSceneModel {
         }
         if ((t == "region") || (t == "brush")) {
             EvgSceneModel.buildTraced(o par sc)
+        }
+        if (t == "ribbon") {
+            EvgSceneModel.buildRibbon(o par sc)
         }
         if (t == "eye") {
             EvgSceneModel.buildEye(o sc)
@@ -2766,7 +2954,7 @@ class EvgSceneModel {
             }
             return 2
         }
-        if (t == "brush") {
+        if ((t == "brush") || (t == "ribbon")) {
             return 2
         }
         if (nm == "ink") {
