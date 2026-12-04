@@ -21,6 +21,7 @@
 ;   <name>.png          the fitted scene as the fitter's rasteriser draws it
 ;   <name>.compare.png  target | hypothesis | fitted | error
 ;   <name>.lod.png      the drawing at the end of each detail level
+;   <name>.budgets.png  the drawing with at most 20, 40, 80 and 160 strokes
 ; ==============================================================================
 
 Import "../EvgSceneFitter.rgr"
@@ -101,6 +102,7 @@ class EvgSceneCli {
         def budget:int 0
         def lines:boolean true
         def simp:boolean true
+        def traceOn:boolean true
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -125,6 +127,9 @@ class EvgSceneCli {
                 }
                 if (key == "budget") {
                     budget = (to_int (EvgSceneModel.num(value)))
+                }
+                if (key == "trace") {
+                    traceOn = (value != "0")
                 }
                 if (key == "simplify") {
                     simp = (value != "0")
@@ -167,6 +172,7 @@ class EvgSceneCli {
         f.budget = budget
         f.searchLinesOn = lines
         f.simplifyOn = simp
+        f.traceOn = traceOn
         f.fit()
         ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
@@ -176,16 +182,26 @@ class EvgSceneCli {
         def ends:[int] (f.levelEnds())
         def enc3 (new PNGEncoder())
         buffer_write_file outDir (name + ".lod.png") (enc3.encodeQuiet((f.lodRaster(ends))))
+        ; the same drawing at fixed stroke budgets
+        def bud:[int]
+        push bud 20
+        push bud 40
+        push bud 80
+        push bud 160
+        def enc4 (new PNGEncoder())
+        buffer_write_file outDir (name + ".budgets.png") (enc4.encodeQuiet((f.lodRaster(bud))))
+        def bErr:[double] (f.budgetErrors(bud))
         ; the animation tests drive the rig of the fitted scene
         sc.compact()
         def rig:EvgSceneRig (EvgSceneRig.run(sc))
         sc.buildAll(f.scale)
         write_file outDir (name + ".scene") (sc.toText())
-        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
+        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
         write_file outDir (name + ".svg") (sc.toSvg(true))
         write_file outDir (name + ".static.svg") (sc.toSvg(false))
         print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.visibleCount())) + " primitives painted (" + (to_string (sc.partCount())) + " built), " + (to_string (sc.countType("sline"))) + " structural lines, " + (to_string (sc.geometryParams())) + " geometric parameters, " + (to_string (sc.controlPoints())) + " control points")
         print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept, lines " + (to_string f.linesAccepted) + "/" + (to_string f.linesTried))
+        print ("  traced: " + (to_string f.tracedSil) + " silhouettes, " + (to_string f.tracedRegions) + " regions, " + (to_string f.tracedBrushes) + " brushes of " + (to_string f.traceTried) + " tried")
         if simp {
             print (f.simplifySummary())
         }
@@ -196,6 +212,13 @@ class EvgSceneCli {
             lj = (lj + 1)
         }
         print lod
+        def bl:string "  budgets:"
+        def bj:int 0
+        while (bj < (array_length bud)) {
+            bl = (bl + " " + (to_string (itemAt bud bj)) + "→" + (EvgBrushStroke.fmt((itemAt bErr bj) 1)))
+            bj = (bj + 1)
+        }
+        print bl
         print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)))
         print (rig.summary())
     }

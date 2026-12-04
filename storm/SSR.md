@@ -50,9 +50,10 @@ structural line search off, `--rounds`, `--reach`, `--scale`.
    half, so a line a pixel off its edge stays a line).
 5. **Structural lines** (round 2 and three rounds before the end): object
    by object, see below.
-6. **Mouth, simplification, order**: two fine passes over the mouth alone,
-   the structural simplification (below), then every painted part is
-   ranked into the progressive order.
+6. **Mouth, inverse tracing, simplification, order**: two fine passes over
+   the mouth alone, the inverse tracing inside each object (below), the
+   structural simplification (below), then every painted part is ranked
+   into the progressive order.
 7. **Export**: scene text, program JSON, SVG, animation page, and the
    animation tests (`EvgSceneRig.rgr`) run on the fitted rig.
 
@@ -225,6 +226,8 @@ every fitted scene.
 | `blob` | pts | free closed shape (clothes, a scarf …) |
 | `stroke` | pts width root tip | free brush stroke (a line) |
 | `sline` | pts (u, v in the owner's frame) width root tip | StructuralLine, see above |
+| `region` | pts (u, v in the owner's frame) cn (1 = sharp corner) role (1 = the owner's silhouette) | traced fill: one closed curve, smooth except at its corners; lit in the owner's material frame. See inverse tracing |
+| `brush` | pts (spine, u, v in the owner's frame) wl wr (half widths each side, source px) cn | traced brush stroke: variable and asymmetric width, a wedge where a width goes to 0, angular where cn=1 |
 | `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour; the fit keeps its root inside the parent, its tip outside the parent's outline, at least 2.5 px long and 1.5 px wide |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
@@ -324,6 +327,90 @@ cat's lip absorbed one and the other went. A searched line may no longer
 lie inside an eye's opening (the iris moves with the gaze, the line would
 not), and iris, pupil and shine stay inside the opening's 12-gon, so the
 closing lid covers them.
+
+## Inverse tracing inside objects
+
+The fitted generic shapes say *what* is in the picture; the inverse tracing
+reconstructs *how this artist drew it*, object by object, as the simplest
+drawing program it can find (`traceObjects` in `EvgSceneFitter.rgr`). The
+semantic object bounds where and what is searched; tracing output is an
+observation that a stroke must explain better than it costs.
+
+1. **Silhouette.** Near the generic shape (up to 12 source px out) a pixel
+   belongs to the object when its colour is closer to the object's own
+   colours (a 4-colour palette of its interior) than to what lies behind the
+   object there (the topmost other stroke below it, or the paper). Pixels
+   hidden by objects in front, and pixels where object and background look
+   alike, keep the generic shape's answer; dark outline pixels at the edge go
+   with the object. The mask's crack contour is smoothed over one source px,
+   corners are found where the direction turns by more than 50° over three
+   source px (the sharpest point of its neighbourhood: ear tips, fur tufts,
+   collar points), and a Douglas–Peucker pass keeps every corner. The result
+   is a `region` with `role=1` and corner flags `cn`: a corner-preserving
+   Catmull-Rom curve, smooth everywhere else. It replaces the generic fill
+   (which stays as structure: frame, material, rig) when it explains the
+   pixels where the two shapes disagree better and the neighbourhood as a
+   whole is not worse by more than a primitive and 3 %. Its colour is the
+   mean of the picture where it is on top, base and shadow moving together.
+   The generic contour line goes with the generic fill; a contour along the
+   traced edge is kept only when it lowers the error.
+2. **Inner structure.** Inside the object's (traced) area, where it is the
+   top layer, the picture's colours are clustered (6 colours); the largest
+   cluster is the object's base. Each connected patch of another cluster is
+   a candidate drawing operation, ranked by area × colour distance: a thin
+   patch (half width ≤ 1.3 source px) becomes a `brush` along its longest
+   path, with left and right half widths measured along the normal at each
+   sample (asymmetric, tapering, wedge-like), other patches become a
+   `region` (collars, trims, emblems, cheek fur, markings).
+3. **Add and remove by benefit.** A candidate stays only if the local error
+   drops by more than a primitive (`primCost`); at most 40 are tried per
+   object. The whole-image residual is never used to invent strokes: every
+   candidate comes from inside one semantic object.
+4. **Binding.** Every traced point is stored as (u, v) in the parent's frame
+   (inverted with Newton and checked to map back within half a pixel); a
+   patch that does not map is dropped. So a cheek tuft moves, stretches and
+   swings with its head or ear. The rig's `lines` check covers regions and
+   brushes like StructuralLines (a traced edge reaching past a swinging tip
+   may move as far as its reach from the base allows).
+5. **Budget.** Traced strokes join the progressive order like every other
+   primitive, so a budget of 20 keeps the silhouettes and the biggest
+   structures, and 40, 80, 160 add clothing structure, markings and fur.
+   The CLI writes `<name>.budgets.png` (20, 40, 80, 160 strokes) and prints
+   the mean error at each.
+
+`--trace 0` turns it off.
+
+### Result (2026-12-04)
+
+Mean error before (no tracing) → after, and at budgets of 20 / 40 / 80 / 160
+painted strokes; animation tests after:
+
+| | before | after | 20 | 40 | 80 | 160 | animation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| dog avatar | 18.8 | 13.4 | 18.2 | 15.7 | 14.3 | 13.4 | 6/6 |
+| cat fixture | 18.1 | 8.8 | 10.6 | 9.3 | 8.8 | 8.8 | 6/6 |
+| bird fixture | 5.4 | 4.0 | 4.2 | 4.0 | 4.0 | 4.0 | 6/6 |
+| frog fixture | 5.5 | 4.8 | 5.3 | 4.9 | 4.8 | 4.8 | 6/6 |
+
+Six further characters in clothes (private test pictures, not in the
+repository; 114 px):
+
+| | before | after | 20 | 40 | 80 | 160 | animation |
+| --- | --- | --- | --- | --- | --- | --- | --- |
+| cat | 34.5 | 18.4 | 32.0 | 22.6 | 19.9 | 18.4 | 6/6 |
+| dog | 37.7 | 20.8 | 30.9 | 24.6 | 21.7 | 20.8 | 6/6 |
+| wolf | 30.2 | 18.0 | 28.4 | 22.2 | 19.1 | 18.0 | 6/6 |
+| elephant | 49.1 | 21.1 | 33.6 | 26.1 | 22.5 | 21.1 | 6/6 |
+| dolphin | 31.7 | 16.0 | 20.7 | 18.4 | 17.1 | 16.0 | 6/6 |
+| orca | 33.9 | 19.2 | 25.8 | 22.2 | 20.4 | 19.2 | 6/6 |
+
+The quality grows with the budget instead of adding random shapes: at 20
+the wolf already has its own angular head and ears and the coat's outline,
+at 40 the collar and lapels, at 80 the fur lines and shoulder trims. Known
+limits: an object whose hypothesis sits on the wrong part of the picture
+(the wolf's right collar) gets no silhouette, flat traced regions lose the
+spine shading of an ear, the elephant's tusks are still blocks, and patches
+of one colour are not yet merged across objects.
 
 ## Not yet
 

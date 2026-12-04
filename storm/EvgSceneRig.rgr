@@ -273,7 +273,7 @@ class EvgSceneRig {
                 def li:int 0
                 while (li < (array_length scene.objects)) {
                     def ln:EvgSceneObject (itemAt scene.objects li)
-                    if ((ln.type == "sline") && ((ln.parent == o.name) && ((array_length ln.parts) > 0))) {
+                    if ((EvgSceneModel.isFramed(ln.type)) && ((ln.parent == o.name) && ((array_length ln.parts) > 0))) {
                         def ls:EvgBrushStroke (itemAt ln.parts 0)
                         if (ls.alive && (EvgSceneModel.mostlyInside(ln))) {
                             c.fail((ln.name + " shows inside " + o.name + " when shut"))
@@ -492,6 +492,22 @@ class EvgSceneRig {
     }
 
     ; the owner's position keys (shifted together by the translation test)
+    ; the largest distance from (x, y) to a point of xy (x y x y …)
+    sfn farthestFrom:double (xy:[double] x:double y:double) {
+        def best:double 0.0
+        def i:int 0
+        while ((i + 1) < (array_length xy)) {
+            def dx:double ((itemAt xy i) - x)
+            def dy:double ((itemAt xy (i + 1)) - y)
+            def d:double (sqrt ((dx * dx) + (dy * dy)))
+            if (d > best) {
+                best = d
+            }
+            i = (i + 2)
+        }
+        return best
+    }
+
     sfn isPositionKey:boolean (o:EvgSceneObject key:string) {
         if ((key == "cx") || (key == "x0") || (key == "x1")) {
             return true
@@ -499,7 +515,7 @@ class EvgSceneRig {
         if ((key == "cy") || (key == "y0") || (key == "y1")) {
             return true
         }
-        return ((o.type != "sline") && (EvgSceneModel.isPointKey(key)))
+        return (((EvgSceneModel.isFramed(o.type)) == false) && (EvgSceneModel.isPointKey(key)))
     }
 
     sfn isYKey:boolean (key:string) {
@@ -512,7 +528,7 @@ class EvgSceneRig {
         def i:int 0
         while (i < (array_length scene.objects)) {
             def ln:EvgSceneObject (itemAt scene.objects i)
-            if (ln.type == "sline") {
+            if (EvgSceneModel.isFramed(ln.type)) {
                 def o:EvgSceneObject (scene.find(ln.parent))
                 if (o.name != ln.parent) {
                     c.fail((ln.name + " has no owner"))
@@ -600,8 +616,20 @@ class EvgSceneRig {
                             om = (this.maxMove(ob oa))
                         }
                         def lm:double (this.maxMove(lb la))
-                        ; a crease beyond the swinging tip may move a little more
-                        def allow:double ((om * 1.25) + 0.5)
+                        ; a crease beyond the swinging tip may move a little more,
+                        ; and a traced edge reaching past the generic tip moves
+                        ; as far as its reach from the base allows
+                        def reachK:double 1.0
+                        if (((array_length ob) >= 2) && ((array_length lb) >= 2)) {
+                            def bx:double (itemAt ob 0)
+                            def by:double (itemAt ob 1)
+                            def ro:double (EvgSceneRig.farthestFrom(ob bx by))
+                            def rl:double (EvgSceneRig.farthestFrom(lb bx by))
+                            if ((ro > 0.0001) && (rl > ro)) {
+                                reachK = (rl / ro)
+                            }
+                        }
+                        def allow:double (((om * 1.25) * reachK) + 0.5)
                         c.note((lm - allow))
                         if (lm > allow) {
                             c.fail((ln.name + " jumps when " + o.name + "." + rk + " moves"))
