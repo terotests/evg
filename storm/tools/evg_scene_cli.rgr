@@ -12,6 +12,12 @@
 ;                order); the per-object line search stops at it
 ;   --lines 0    no structural line search
 ;   --simplify 0 no structural simplification (merge, drop, smooth)
+;   --surface 0  no SurfacePatch competition for polygons
+;   --validate 0 no ShapeHypothesisValidation
+;   --twin 0     no mirrored / repeated instances
+;   --compete 0  a long thin patch is a ribbon without trying a region
+;   --landmarks g  extra weight on face silhouette, joints and hands times
+;                g (default 0 = off, 1 = full)
 ;
 ; Writes into outdir:
 ;   <name>.scene        the fitted scene text (feed it back in to refine)
@@ -90,6 +96,7 @@ class EvgSceneCli {
         print ""
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
         print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1] [--trace 0|1] [--ribbon 0|1]"
+        print "            [--surface 0|1] [--validate 0|1] [--twin 0|1] [--compete 0|1] [--landmarks g]"
     }
 
     fn run:void () {
@@ -104,6 +111,11 @@ class EvgSceneCli {
         def simp:boolean true
         def traceOn:boolean true
         def ribbonOn:boolean true
+        def surfaceOn:boolean true
+        def validateOn:boolean true
+        def twinOn:boolean true
+        def competeOn:boolean true
+        def landmarkGain:double 0.0
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -134,6 +146,21 @@ class EvgSceneCli {
                 }
                 if (key == "ribbon") {
                     ribbonOn = (value != "0")
+                }
+                if (key == "surface") {
+                    surfaceOn = (value != "0")
+                }
+                if (key == "validate") {
+                    validateOn = (value != "0")
+                }
+                if (key == "compete") {
+                    competeOn = (value != "0")
+                }
+                if (key == "twin") {
+                    twinOn = (value != "0")
+                }
+                if (key == "landmarks") {
+                    landmarkGain = (EvgSceneModel.num(value))
                 }
                 if (key == "simplify") {
                     simp = (value != "0")
@@ -178,6 +205,12 @@ class EvgSceneCli {
         f.simplifyOn = simp
         f.traceOn = traceOn
         f.ribbonOn = ribbonOn
+        f.surfaceOn = surfaceOn
+        f.validateOn = validateOn
+        f.twinOn = twinOn
+        f.competeOn = competeOn
+        f.landmarksOn = (landmarkGain > 0.0)
+        f.landmarkGain = landmarkGain
         f.fit()
         ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
@@ -196,6 +229,14 @@ class EvgSceneCli {
         def enc4 (new PNGEncoder())
         buffer_write_file outDir (name + ".budgets.png") (enc4.encodeQuiet((f.lodRaster(bud))))
         def bErr:[double] (f.budgetErrors(bud))
+        def lmAll:double (f.landmarkError())
+        f.applyBudget(80)
+        def lm80:double (f.landmarkError())
+        if (budget > 0) {
+            f.applyBudget(budget)
+        } {
+            f.applyBudget((0 - 1))
+        }
         ; the animation tests drive the rig of the fitted scene
         sc.compact()
         def rig:EvgSceneRig (EvgSceneRig.run(sc))
@@ -212,16 +253,25 @@ class EvgSceneCli {
         }
         sc.buildAll(f.scale)
         write_file outDir (name + ".scene") (sc.toText())
-        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
+        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.structureJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
         write_file outDir (name + ".svg") (sc.toSvg(true))
         write_file outDir (name + ".static.svg") (sc.toSvg(false))
         print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.visibleCount())) + " primitives painted (" + (to_string (sc.partCount())) + " built), " + (to_string (sc.countType("sline"))) + " structural lines, " + (to_string (sc.geometryParams())) + " geometric parameters, " + (to_string (sc.controlPoints())) + " control points")
+        print ("  landmark error (face silhouette, joints, hands) " + (EvgBrushStroke.fmt(lmAll 2)) + ", at 80 operations " + (EvgBrushStroke.fmt(lm80 2)))
         print ("  mean error " + (EvgBrushStroke.fmt((f.meanError(f.initialError)) 2)) + " (hypothesis) → " + (EvgBrushStroke.fmt((f.meanError(f.finalError)) 2)) + " (fitted), " + (to_string f.accepted) + " of " + (to_string f.tried) + " moves kept, lines " + (to_string f.linesAccepted) + "/" + (to_string f.linesTried))
         print ("  traced: " + (to_string f.tracedSil) + " silhouettes, " + (to_string f.tracedRegions) + " regions, " + (to_string f.tracedBrushes) + " brushes, " + (to_string f.tracedRibbons) + " ribbons of " + (to_string f.traceTried) + " tried")
         if ribbonOn {
             print ("  ribbons: " + (to_string f.chainedRibbons) + " chained through " + (to_string f.chainedPatches) + " patches, " + (to_string f.profiled) + " with a cross profile, " + (to_string f.parallelMerged) + " parallel copies merged")
         }
-        print ("  drawing operations " + (to_string (sc.opCount())) + ", SVG paths " + (to_string (sc.visibleCount())))
+        def sceneText:string (sc.toText())
+        def svgText:string (sc.toSvg(false))
+        print ("  drawing operations " + (to_string ((sc.opCount()) + (sc.instanceCount()))) + " (unique templates " + (to_string (sc.opCount())) + ", instances " + (to_string (sc.instanceCount())) + "), SVG paths " + (to_string (sc.visibleCount())) + ", scene " + (to_string (strlen sceneText)) + " B, SVG " + (to_string (strlen svgText)) + " B")
+        print ("  structure: " + (to_string f.surfacesMade) + "/" + (to_string f.surfacesTried) + " polygons became surfaces (" + (to_string f.foldsAdded) + " folds, " + (to_string f.trimsAdded) + " trims), " + (to_string f.validated) + " hypotheses corrected, " + (to_string f.twinPairs) + " mirror pairs, instances " + (to_string f.twinsMatched) + " matched + " + (to_string f.twinsAdded) + " added, region over ribbon " + (to_string f.regionWins) + " / ribbon over region " + (to_string f.ribbonWins))
+        def vi:int 0
+        while (vi < (array_length f.validateLog)) {
+            print ("    " + (itemAt f.validateLog vi))
+            vi = (vi + 1)
+        }
         if simp {
             print (f.simplifySummary())
         }

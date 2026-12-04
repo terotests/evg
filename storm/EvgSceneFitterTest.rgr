@@ -43,6 +43,10 @@ class EvgSceneFitterTest {
         test.testTracedStrokesFollowTheirOwner(t)
         test.testRibbonProfileAndCopy(t)
         test.testParallelStripesBecomeOneRibbon(t)
+        test.testSurfacePatch(t)
+        test.testSurfaceFromPolygon(t)
+        test.testMirrorInstance(t)
+        test.testWalkCycle(t)
         t.summary()
     }
 
@@ -416,7 +420,7 @@ class EvgSceneFitterTest {
         def sc:EvgScene (EvgScene.parse(text))
         sc.scale = 2.0
         def rig:EvgSceneRig (EvgSceneRig.run(sc))
-        t.eqInt("all six animation checks pass" (rig.passed()) 6)
+        t.eqInt("all eight animation checks pass" (rig.passed()) 8)
         t.ok("report as json" ((indexOf (rig.toJson()) "\"test\": \"lines\", \"pass\": true") > 0))
     }
 
@@ -655,6 +659,116 @@ class EvgSceneFitterTest {
         sc.setParam("trim" "shineW" 0.0)
         t.ok("a band left out is not painted" ((rb.shows((rb.partIndex("shine")))) == false))
         t.ok("and not written as hidden" ((indexOf (sc.toText()) "hide=") < 0))
+    }
+
+    ; SurfacePatch: one operation; folds, trims and strokes in its frame
+    ; deform with it; the attachment stays when the hem sways
+    fn testSurfacePatch:void (t:EvgTest) {
+        def text:string "surface cape - ns=2 pts=10,10;10,50;40,10;40,50 nf=1 f0=0.5 fw=1 trimW=2 tl=1 tb=1 tr=0 color=#503070\nribbon seam cape pts=0.2,0.5;0.5,0.5;0.8,0.5 wl=1,1,1 wr=1,1,1 cn=0,0,0\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("surface round trip" (again.toText()) (sc.toText()))
+        sc.buildAll(1.0)
+        def o:EvgSceneObject (sc.find("cape"))
+        t.eqInt("nine parts built (fill, 4 folds, 3 trims, ink)" (array_length o.parts) 9)
+        t.eqInt("surface and ribbon: two operations" (sc.opCount()) 2)
+        def m:[double] (EvgSceneModel.surfacePoint(o 0.5 0.5))
+        t.ok("(0.5, 0.5) is the middle" ((EvgSceneModel.dist((itemAt m 0) (itemAt m 1) 25.0 30.0)) < 0.01))
+        t.ok("one fold painted, the others absent" ((o.shows((o.partIndex("fold0")))) && ((o.shows((o.partIndex("fold1")))) == false)))
+        t.ok("no trim on the right side" ((o.shows((o.partIndex("trimR")))) == false))
+        def fold:EvgBrushStroke (itemAt o.parts (o.partIndex("fold0")))
+        t.ok("the fold runs down the middle" ((EvgSceneFitterTest.nearest(fold 25.0 40.0)) < 1.6))
+        def trim:EvgBrushStroke (itemAt o.parts (o.partIndex("trimL")))
+        t.ok("the left trim is 2 px inside the edge" ((EvgSceneFitterTest.nearest(trim 12.0 30.0)) < 0.6))
+        def rb:EvgSceneObject (sc.find("seam"))
+        def f0:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        t.ok("the seam lies across the middle" ((EvgSceneFitterTest.nearest(f0 25.0 31.0)) < 0.6))
+        sc.setParam("cape" "sway" 8.0)
+        def top:[double] (EvgSceneModel.surfacePoint(o 0.5 0.0))
+        def hem:[double] (EvgSceneModel.surfacePoint(o 0.5 1.0))
+        t.ok("the attachment stays" ((EvgSceneModel.dist((itemAt top 0) (itemAt top 1) 25.0 10.0)) < 0.01))
+        t.ok("the hem sways" ((EvgSceneModel.dist((itemAt hem 0) (itemAt hem 1) 33.0 50.0)) < 0.01))
+        def f1:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        t.ok("the seam goes with the cloth (v² of the sway)" ((EvgSceneFitterTest.nearest(f1 27.0 31.0)) < 0.6))
+        sc.setParam("cape" "sway" 0.0)
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        if ((rig.passed()) < (array_length rig.checks)) {
+            print (rig.summary())
+        }
+        t.eqInt("rig checks pass" (rig.passed()) (array_length rig.checks))
+    }
+
+    ; a hypothesis polygon read as a hanging surface: the top edge is the
+    ; attachment, the hem is its lowest stretch (a notch included)
+    fn testSurfaceFromPolygon:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(40 60)
+        def sc:EvgScene (EvgScene.parse("blob cape - pts=12,5;8,20;6,50;14,52;18,40;24,40;28,52;36,50;34,20;30,5 color=#503070\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 1))
+        def s:EvgSceneObject (f.surfaceFromBlob((sc.find("cape"))))
+        t.ok("a surface" ((s.removed == false) && (s.type == "surface")))
+        t.eqInt("three points a side" (to_int (s.get("ns"))) 3)
+        def a:[double] (EvgSceneModel.surfacePoint(s 0.0 0.0))
+        def b:[double] (EvgSceneModel.surfacePoint(s 1.0 0.0))
+        t.ok("attached at the top edge" (((EvgSceneModel.dist((itemAt a 0) (itemAt a 1) 12.0 5.0)) < 0.01) && ((EvgSceneModel.dist((itemAt b 0) (itemAt b 1) 30.0 5.0)) < 0.01)))
+        def c:[double] (EvgSceneModel.surfacePoint(s 0.0 1.0))
+        t.ok("the left side ends at the hem's corner" ((EvgSceneModel.dist((itemAt c 0) (itemAt c 1) 6.0 50.0)) < 0.01))
+        t.eqInt("the hem keeps the notch" ((EvgSceneModel.pointCount(s)) - 6) 4)
+    }
+
+    ; a detail of one boot as an instance in the other: mirrored across
+    ; its owner's frame, the template written once
+    fn testMirrorInstance:void (t:EvgTest) {
+        def text:string "limb leg_l - pts=30,10;28,30;27,50 wl=4,4,4 wr=4,4,4\nlimb leg_r - pts=50,10;52,30;53,50 wl=4,4,4 wr=4,4,4\nribbon trim_l leg_l pts=0.1,0.6;0.5,0.7;0.9,0.8 wl=1,1,0.5 wr=0.5,1,1 cn=0,0,0 shadeW=0.4\nribbon trim_r leg_r twin=trim_l mirror=1 du=0 dv=0 ws=1\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("instance round trip" (again.toText()) (sc.toText()))
+        t.ok("the instance is written without points" ((indexOf (sc.toText()) "ribbon trim_r leg_r twin=trim_l") >= 0))
+        sc.buildAll(1.0)
+        def a:EvgSceneObject (sc.find("trim_l"))
+        def b:EvgSceneObject (sc.find("trim_r"))
+        def sa:EvgBrushStroke (itemAt a.parts (a.partIndex("fill")))
+        def sb:EvgBrushStroke (itemAt b.parts (b.partIndex("fill")))
+        def worst:double 0.0
+        def k:int 0
+        while (k < (array_length sa.px)) {
+            def d:double (EvgSceneFitterTest.nearest(sb (80.0 - (itemAt sa.px k)) (itemAt sa.py k)))
+            if (d > worst) {
+                worst = d
+            }
+            k = (k + 1)
+        }
+        t.ok("the instance mirrors the template" (worst < 0.6))
+        def ha:EvgBrushStroke (itemAt a.parts (a.partIndex("shade")))
+        def hb:EvgBrushStroke (itemAt b.parts (b.partIndex("shade")))
+        t.ok("its shade band on the mirrored side" ((EvgSceneFitterTest.nearest(hb (80.0 - (itemAt ha.px 0)) (itemAt ha.py 0))) < 0.8))
+        t.eqInt("one template" (sc.opCount()) 3)
+        t.eqInt("one instance" (sc.instanceCount()) 1)
+        sc.setParam("leg_r" "swing" 10.0)
+        def sb2:EvgBrushStroke (itemAt b.parts (b.partIndex("fill")))
+        t.ok("the instance follows its own owner" ((EvgSceneFitterTest.nearest(sb2 (itemAt sb.px 0) (itemAt sb.py 0))) > 0.5))
+        t.ok("the template stays" ((EvgSceneFitterTest.nearest(sa (itemAt sa.px 0) (itemAt sa.py 0))) < 0.01))
+    }
+
+    ; the walk cycle from the structure: the leg off the ground lifts, the
+    ; hem sways, the rest pose comes back
+    fn testWalkCycle:void (t:EvgTest) {
+        def text:string "blob torso - pts=30,10;50,10;52,40;28,40\nlimb leg_l - pts=34,40;33,60;33,80 wl=4,4,4 wr=4,4,4\nlimb leg_r - pts=46,40;47,60;47,80 wl=4,4,4 wr=4,4,4\nsurface cape - ns=2 pts=28,12;24,70;52,12;56,70\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.buildAll(1.0)
+        sc.walkPose(0.25 1.0)
+        def l:EvgSceneObject (sc.find("leg_l"))
+        def r:EvgSceneObject (sc.find("leg_r"))
+        def c:EvgSceneObject (sc.find("cape"))
+        t.ok("the left leg lifts" ((l.get("dy")) < -1.0))
+        t.ok("the right leg carries" ((EvgSceneModel.absD((r.get("dy")))) < 0.0001))
+        t.ok("the hem sways" ((EvgSceneModel.absD((c.get("sway")))) > 1.0))
+        sc.walkPose(0.75 1.0)
+        t.ok("then the right leg" (((r.get("dy")) < -1.0) && ((EvgSceneModel.absD((l.get("dy")))) < 0.0001)))
+        sc.restPose()
+        t.ok("rest pose back" (((l.get("dy")) == 0.0) && ((c.get("sway")) == 0.0)))
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("rig checks pass (walk included)" (rig.passed()) (array_length rig.checks))
     }
 
     ; two parallel stripes of one colour on one object: one ribbon drawn

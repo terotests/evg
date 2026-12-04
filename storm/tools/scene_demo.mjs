@@ -87,8 +87,12 @@ const head = scene.objects.find((o) => o.type === "head");
 scene.budget = -1;
 scene.buildAll(SCALE);
 const FULL = scene.visibleCount();
-const state = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1, budget: FULL };
+const REST = { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1, budget: FULL, walk: 0, step: 0 };
+const state = { ...REST };
 function apply() {
+  // the walk cycle is read from the structure (EvgScene.walkPose): legs
+  // lift, the body sways and bobs, arms and tail swing, surfaces sway
+  scene.restPose();
   for (const e of eyes) {
     const b = base.get(e.name);
     e.put("open", state.open);
@@ -109,6 +113,7 @@ function apply() {
   if (head) head.put("rot", state.tilt);
   scene.shadeStrength = state.shade;
   scene.budget = state.budget >= FULL ? -1 : Math.round(state.budget);
+  if (state.step > 0) scene.walkPose(state.walk, state.step);
   scene.buildAll(SCALE);
   let svg = scene.toSvg(false);
   if (structure) svg = svg.replace("</svg>", scene.structureSvg() + "</svg>");
@@ -127,6 +132,8 @@ const sliders = [
   ["tilt", "Pään kallistus", -15, 15, 0.5],
   ["shade", "Varjostus", 0, 1, 0.01],
   ["budget", "Tarkkuus (primitiivejä)", 1, FULL, 1],
+  ["walk", "Kävelyvaihe", 0, 1, 0.01],
+  ["step", "Askeleen koko", 0, 1.6, 0.05],
 ];
 const inputs = {};
 for (const [key, label, min, max, step] of sliders) {
@@ -189,7 +196,20 @@ button("Elävä", (b) => {
     alive = requestAnimationFrame(tick);
   })(t0);
 });
-button("Nollaa", () => { Object.assign(state, { open: 1, gazeX: 0, gazeY: 0, smile: 0, mouth: 1, ears: 0, brows: 0, tilt: 0, shade: 1, budget: FULL }); show(); apply(); });
+let walking = null;
+button("Kävele", (b) => {
+  b.classList.toggle("on");
+  if (walking) { cancelAnimationFrame(walking); walking = null; state.step = 0; apply(); show(); return; }
+  const t0 = performance.now();
+  if (state.step === 0) state.step = 1;
+  (function tick(t) {
+    state.walk = (((t - t0) / 1000) / 1.1) % 1;
+    apply();
+    show();
+    walking = requestAnimationFrame(tick);
+  })(t0);
+});
+button("Nollaa", () => { Object.assign(state, REST); show(); apply(); });
 show();
 apply();
 </script>

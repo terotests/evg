@@ -204,6 +204,8 @@ must stay true; the CLI prints the result and writes it to the JSON
 | mouth | for open 0.05–1.5 and smile -2–4: the opening's corners are the anchors, the tongue stays in the opening, the cheek lines start at the corners, the pad's lower edge is the mouth's upper edge |
 | ears | every ear-like object swung ±25°: the root stays, every `(u, v)` point of the flap maps back to itself (the material moves with it) |
 | lines | every `sline` moves exactly with its owner (translation) and never further than the owner itself under the owner's rig, and returns |
+| surface | every `surface` swayed ±0.15 and flared ±0.06 of its height: its attachment (top edge) stays, no cell of its grid turns over that did not at rest, and its folds, trims and the traced details in its frame stay on it |
+| walk | `EvgScene.walkPose` over 16 phases, an ordinary and an exaggerated (×1.6) step: no surface cell turns over, none stretches by more than 60 % (worst = the largest stretch) |
 | reset | every rig parameter to an extreme and back: the same drawing |
 
 The fit keeps ear-like objects fold-free at rest and swung ±25° (a move
@@ -224,11 +226,13 @@ every fitted scene.
 | mouth shape (`mouth`, `muzzle`) | skewU skewL (the middle of each edge slid along the corner line, a turned head), curl (corners curled up), tongueA tongueTip (tongue angle and roundness) | the error inside the mouth weighs the target's edges ×6, the tongue ×4.5 and the corners ×7 |
 | `brow` | x0 y0 x1 y1 bend width · rig: lift | one stroke |
 | `blob` | pts | free closed shape (clothes, a scarf …) |
+| `surface` | pts (left side top→bottom, right side top→bottom, hem points) ns (points a side) bow · nf f0–f3 fa fw (folds) · trimW tl tb tr (trims) · material · rig: sway, flare | SurfacePatch: a Coons patch between the attachment, the two sides and the hem; cloth, up to 4 folds and 3 trim bands, one drawing operation. See SurfacePatch |
 | `stroke` | pts width root tip | free brush stroke (a line) |
 | `sline` | pts (u, v in the owner's frame) width root tip | StructuralLine, see above |
 | `region` | pts (u, v in the owner's frame) cn (1 = sharp corner) role (1 = the owner's silhouette) | traced fill: one closed curve, smooth except at its corners; lit in the owner's material frame. See inverse tracing |
 | `brush` | pts (spine, u, v in the owner's frame) wl wr (half widths each side, source px) cn | traced brush stroke: variable and asymmetric width, a wedge where a width goes to 0, angular where cn=1 |
 | `ribbon` | pts (spine, u, v in the owner's frame) wl wr cn · edgeW shadeW shineAt shineW (cross profile) · rep ru rv (parallel copy) | RibbonStroke: one traced motion with a profile across it: rim, base, shade band, shine band; one drawing operation, up to 8 paths. See RibbonStroke |
+| any traced type with `twin=` | twin (the template's name) mirror du dv ws | an instance of another object's drawing in its own owner's frame; written without points. See mirrored instances |
 | `tuft` | pts width root tip | a tuft of fur: pressed root, pointed tip, its parent's colour; the fit keeps its root inside the parent, its tip outside the parent's outline, at least 2.5 px long and 1.5 px wide |
 
 Every object also has the rig parameters `dx dy rot`, which move it and
@@ -475,6 +479,99 @@ as regions). No parallel pair was merged on these pictures (the unit test
 shows the mechanism on two stripes); mirrored pairs (left and right lapel)
 are not recognised as repeats yet.
 
+## SurfacePatch, hypothesis validation, instances (2026-12-05)
+
+The next limit after the ribbons was not the number of strokes but the
+geometry under them: a cape drawn as a flat polygon wider than the cape, a
+skirt panel whose trims did not follow it. Five general mechanisms, none
+per species or per garment:
+
+1. **SurfacePatch** (`surface`). A deformable surface with its own frame:
+   the left and right sides and the hem are curves, the top edge (left
+   top – right top) is the attachment, and a point (u, v) of the surface is
+   the Coons patch of the four edges. Everything on it lives in that frame:
+   the cloth's light (the material frame is the surface's own), up to four
+   folds (lines along v at u = f0…f3), trims along the left side, the hem
+   and the right side (`trimW` wide, `tl tb tr` on or off), and any traced
+   region, brush or ribbon whose owner it is. The rig's `sway` moves the hem
+   sideways (∝ v²) and `flare` widens it; the attachment never moves. Fill,
+   folds and trims are one drawing operation.
+2. **From a polygon to a surface, by competition.** After two rounds every
+   hypothesis polygon of some size is also tried as a surface: its most
+   horizontal top edge is the attachment, its lowest stretch (bottom 15 %
+   of its height, from the first such point to the last, a notch included)
+   is the hem, the two chains between are the sides (corners kept). The
+   surface is fitted for two sweeps and kept when the picture is not worse
+   by more than a drawing operation; it must stay usable when swayed and
+   flared to the rig's extremes (a deep notch that turns cells over under
+   sway keeps the polygon). On a surface the tracer reads folds (narrow
+   ridges or valleys of the column brightness along v) and trims (a band
+   of one colour along the inside of a side or the hem, unlike the cloth)
+   before the inner patches, so a trim the surface explains is not traced
+   again as ribbons.
+3. **ShapeHypothesisValidation.** Where an object is the top layer but the
+   picture shows what lies behind it (a ghost: the colour behind is within
+   22 of the target and closer than the object's own), the hypothesis is
+   too wide. With more than 15 % ghost the object competes with variants
+   of itself: narrowed (each corner pulled toward the middle as far as it
+   pays; radii or stroke widths scaled down), drawn one layer further back
+   (behind the nearest earlier object it overlaps, never behind its
+   owner), or structure only (its geometry stays for the rig, unpainted).
+   It is painted in the colour of what it does explain during the trial.
+   The silhouette tracer no longer learns its palette from ghost pixels,
+   so it clips what remains. A head is left to its own silhouette offsets.
+4. **Mirrored and repeated instances.** Mirror pairs are found from the
+   structure: two objects of one type and size, owned alike, whose
+   geometry lies on itself when one is mirrored across the vertical line
+   between them (12 % of their size). A traced detail of one, carried
+   into the other's frame and mirrored across that frame's middle (−u for
+   centred frames, 1 − u for 0..1 frames, −v across a spine), that lies on
+   a detail of the other replaces it as an instance (`twin=`): one
+   template, two instances, each with its own offset (du, dv) and width
+   (ws) in its own owner's frame, so each follows its own owner. It is
+   kept when the picture loses at most a drawing operation. A detail with
+   no counterpart is offered to the other side as a new instance. An
+   instance is written without points, ranked and budgeted with its
+   template, and counted apart (unique templates + instances).
+5. **Competition between representations.** A long thin patch is tried
+   both as a ribbon and as a region; the region is kept when it explains
+   10 % more (the elephant's straps). Any traced detail of a swinging
+   stroke or a surface is accepted only if it follows its owner to the
+   rig's extremes (the rig's own tests, run before acceptance). A last
+   check before saving drops any framed detail of a surface or a swinging
+   stroke that still slides off at the extremes (with its instances), and
+   switches off a surface's trim or fold that leaves the surface.
+
+Also: `EvgScene.walkPose(phase, amount)` reads a front-view walk cycle
+from the structure (legs: strokes attached to the body hanging down from
+its lower half; arms: attached higher; tails swing; surfaces sway a
+quarter step behind; the body sways over the standing leg and bobs). The
+demo page has a walk button and phase / step sliders. Anatomical landmark
+weights (`--landmarks g`: the face's silhouette edge, joints, the tips of
+stroke chains and what hangs on them, a hand) are implemented and
+measured, but off by default: on the test pictures they lowered the
+landmark-area error only on the full-body figure and raised the total
+error everywhere (see the table).
+
+Results (same pictures and hypotheses; mean error per pixel, operation
+budget unchanged; "ribbon" is the previous section's result):
+
+| picture | ribbon @80 | now @80 | now @40 | operations | templates + instances | SVG paths | scene B | rig |
+|---|---|---|---|---|---|---|---|---|
+| cat | 18.7 | 18.6 | 21.6 | 110 | 110 + 0 | 143 | 31847 | 8/8 |
+| dog | 19.1 | 20.1 | 23.7 | 108 | 108 + 0 | 138 | 32570 | 8/8 |
+| wolf | 18.0 | 17.0 | 20.8 | 114 | 114 + 0 | 141 | 30812 | 8/8 |
+| elephant | 23.4 | 22.0 | 26.2 | 115 | 115 + 0 | 134 | 32778 | 8/8 |
+| dolphin | 16.2 | 16.6 | 18.7 | 77 | 77 + 0 | 99 | 25609 | 8/8 |
+| orca | 18.4 | 16.5 | 18.4 | 77 | 77 + 0 | 103 | 24814 | 8/8 |
+| full-body cat | 16.8 | 15.1 | 19.2 | 234 | 230 + 4 | 341 | 75561 | 8/8 |
+
+Rig 8/8 holds at full detail, at 40 and at 80 operations (walk included).
+The dog is worse because its scarf became a surface: locally the surface
+wins, but the later tracing lands worse (without surfaces 19.4). Landmark
+weight 1.0 on the full-body cat: landmark-area error 28.5 → 26.5, total at
+80 operations 15.1 → 15.8; weight 0.5 on the head cat raised both.
+
 ## Not yet
 
 - The hypothesis is written by hand (or by an AI reading the picture); there
@@ -484,3 +581,7 @@ are not recognised as repeats yet.
   recognising what it is.
 - Children are not stored relative to their parent, so fitting the head does
   not carry the eyes along (the rig's group transform does).
+- The walk cycle is a front view only, and the rig moves whole objects:
+  a knee does not bend.
+- A surface is one Coons patch; a cape whose hem is cut deep (between the
+  legs) stays a polygon, since its cells turn over when it sways.

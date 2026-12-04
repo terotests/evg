@@ -16,6 +16,13 @@
 ;            material moves with it (shade at a (u, v) point is the same)
 ;   lines    a structural line moves exactly with its owner (translation)
 ;            and never further than the owner itself under the rig
+;   surface  a SurfacePatch swayed (± 0.15 of its height) and flared
+;            (± 0.06) to its extremes: its
+;            attachment stays, no cell of it turns over that did not at rest, and what is drawn
+;            on it (folds, trims, traced strokes) stays on it
+;   walk     a whole walk cycle (16 phases, an ordinary and an exaggerated
+;            step): no surface cell turns over and none stretches more than
+;            60 %; worst = the largest stretch of a surface cell
 ;   reset    every rig parameter back to rest gives the same drawing
 ;
 ; No I/O: it runs in the CLI, the tests and a browser alike.
@@ -67,6 +74,8 @@ class EvgSceneRig {
         r.mouth()
         r.ears()
         r.lines()
+        r.surfaces()
+        r.walk()
         r.reset()
         sc.buildAll(sc.scale)
         return r
@@ -651,6 +660,275 @@ class EvgSceneRig {
     }
 
     ; every rig parameter to an extreme, then back: the same drawing
+    ; the fraction of a stroke's outline points inside a closed outline
+    ; (points within tol of the edge count as inside: a trim lies on it)
+    sfn insideFraction:double (st:EvgBrushStroke poly:EvgBrushStroke tol:double) {
+        def n:int (array_length st.px)
+        if (n == 0) {
+            return 1.0
+        }
+        def inside:double 0.0
+        def k:int 0
+        while (k < n) {
+            if ((EvgSceneRig.pointIn((itemAt st.px k) (itemAt st.py k) poly)) || ((EvgSceneRig.edgeDist((itemAt st.px k) (itemAt st.py k) poly)) < tol)) {
+                inside = (inside + 1.0)
+            }
+            k = (k + 1)
+        }
+        return (inside / (to_double n))
+    }
+
+    sfn edgeDist:double (x:double y:double poly:EvgBrushStroke) {
+        def n:int (array_length poly.px)
+        def best:double 1000000.0
+        def i:int 0
+        while (i < n) {
+            def j:int ((i + 1) % n)
+            def ax:double (itemAt poly.px i)
+            def ay:double (itemAt poly.py i)
+            def dx:double ((itemAt poly.px j) - ax)
+            def dy:double ((itemAt poly.py j) - ay)
+            def ll:double ((dx * dx) + (dy * dy))
+            def t:double 0.0
+            if (ll > 0.000001) {
+                t = ((((x - ax) * dx) + ((y - ay) * dy)) / ll)
+                if (t < 0.0) {
+                    t = 0.0
+                }
+                if (t > 1.0) {
+                    t = 1.0
+                }
+            }
+            def ex:double ((ax + (t * dx)) - x)
+            def ey:double ((ay + (t * dy)) - y)
+            def d:double (sqrt ((ex * ex) + (ey * ey)))
+            if (d < best) {
+                best = d
+            }
+            i = (i + 1)
+        }
+        return best
+    }
+
+    sfn pointIn:boolean (x:double y:double poly:EvgBrushStroke) {
+        def n:int (array_length poly.px)
+        def c:boolean false
+        def i:int 0
+        def j:int (n - 1)
+        while (i < n) {
+            def xi:double (itemAt poly.px i)
+            def yi:double (itemAt poly.py i)
+            def xj:double (itemAt poly.px j)
+            def yj:double (itemAt poly.py j)
+            if (((yi > y) != (yj > y)) && (x < ((((xj - xi) * (y - yi)) / (yj - yi)) + xi))) {
+                c = (c == false)
+            }
+            j = i
+            i = (i + 1)
+        }
+        return c
+    }
+
+    ; what lies on a surface: its own folds and trims, and the traced
+    ; strokes in its frame (their share inside the outline, at rest)
+    fn onSurface:[double] (o:EvgSceneObject) {
+        def out:[double]
+        def poly:EvgBrushStroke (itemAt o.parts 0)
+        def p:int 1
+        while (p < (array_length o.parts)) {
+            if ((o.isHidden(p)) == false) {
+                push out (EvgSceneRig.insideFraction((itemAt o.parts p) poly (1.5 * scene.scale)))
+            }
+            p = (p + 1)
+        }
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def c:EvgSceneObject (itemAt scene.objects i)
+            if ((c.parent == o.name) && (EvgSceneModel.isFramed(c.type)) && ((array_length c.parts) > 0)) {
+                push out (EvgSceneRig.insideFraction((itemAt c.parts 0) poly (1.5 * scene.scale)))
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    fn cellAreas:[double] (o:EvgSceneObject) {
+        def out:[double]
+        def i:int 0
+        while (i < 4) {
+            def j:int 0
+            while (j < 4) {
+                def u:double ((to_double i) / 4.0)
+                def v:double ((to_double j) / 4.0)
+                def a:[double] (EvgSceneModel.surfacePoint(o u v))
+                def b:[double] (EvgSceneModel.surfacePoint(o (u + 0.25) v))
+                def c:[double] (EvgSceneModel.surfacePoint(o (u + 0.25) (v + 0.25)))
+                def d:[double] (EvgSceneModel.surfacePoint(o u (v + 0.25)))
+                def ar:double (0.5 * ((((((itemAt a 0) * (itemAt b 1)) - ((itemAt b 0) * (itemAt a 1))) + (((itemAt b 0) * (itemAt c 1)) - ((itemAt c 0) * (itemAt b 1)))) + (((itemAt c 0) * (itemAt d 1)) - ((itemAt d 0) * (itemAt c 1)))) + (((itemAt d 0) * (itemAt a 1)) - ((itemAt a 0) * (itemAt d 1)))))
+                push out ar
+                j = (j + 1)
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    fn surfaces:void () {
+        def c:EvgRigCheck (this.check("surface"))
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if ((o.type == "surface") && (o.removed == false)) {
+                def h:double (EvgSceneModel.surfaceHeight(o 0.5))
+                def rest:[double] (this.onSurface(o))
+                def restFlips:int (EvgSceneModel.surfaceFlips(o))
+                def t0:[double] (EvgSceneModel.surfacePoint(o 0.0 0.0))
+                def t1:[double] (EvgSceneModel.surfacePoint(o 1.0 0.0))
+                def sw:int (0 - 2)
+                while (sw <= 2) {
+                    def fl:int (0 - 1)
+                    while (fl <= 1) {
+                        o.put("sway" ((0.075 * h) * (to_double sw)))
+                        o.put("flare" ((0.06 * h) * (to_double fl)))
+                        this.rebuild(o)
+                        if ((EvgSceneModel.surfaceFlips(o)) > restFlips) {
+                            c.fail((o.name + " turns over at sway " + (to_string sw)))
+                        }
+                        def a0:[double] (EvgSceneModel.surfacePoint(o 0.0 0.0))
+                        def a1:[double] (EvgSceneModel.surfacePoint(o 1.0 0.0))
+                        def dd:double ((EvgSceneModel.dist((itemAt a0 0) (itemAt a0 1) (itemAt t0 0) (itemAt t0 1))) + (EvgSceneModel.dist((itemAt a1 0) (itemAt a1 1) (itemAt t1 0) (itemAt t1 1))))
+                        c.note(dd)
+                        if (dd > 0.001) {
+                            c.fail((o.name + " leaves its attachment"))
+                        }
+                        def now:[double] (this.onSurface(o))
+                        def k:int 0
+                        while ((k < (array_length now)) && (k < (array_length rest))) {
+                            if ((itemAt now k) < ((itemAt rest k) - 0.1)) {
+                                c.fail((o.name + ": a detail slides off the surface"))
+                            }
+                            k = (k + 1)
+                        }
+                        fl = (fl + 1)
+                    }
+                    sw = (sw + 1)
+                }
+                o.put("sway" 0.0)
+                o.put("flare" 0.0)
+                this.rebuild(o)
+            }
+            i = (i + 1)
+        }
+    }
+
+    fn walk:void () {
+        def c:EvgRigCheck (this.check("walk"))
+        def poseKeys:[string]
+        push poseKeys "dx"
+        push poseKeys "dy"
+        push poseKeys "rot"
+        push poseKeys "swing"
+        push poseKeys "sway"
+        push poseKeys "flare"
+        def keep:[double]
+        def ki:int 0
+        while (ki < (array_length scene.objects)) {
+            def ko:EvgSceneObject (itemAt scene.objects ki)
+            def kk:int 0
+            while (kk < (array_length poseKeys)) {
+                push keep (ko.get((itemAt poseKeys kk)))
+                kk = (kk + 1)
+            }
+            ki = (ki + 1)
+        }
+        def surf:[EvgSceneObject]
+        def restFl:[int]
+        def restMean:[double]
+        def rest:[double]
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if ((o.type == "surface") && (o.removed == false)) {
+                push surf o
+                push restFl (EvgSceneModel.surfaceFlips(o))
+                def ar:[double] (this.cellAreas(o))
+                def k:int 0
+                def sum:double 0.0
+                while (k < (array_length ar)) {
+                    push rest (itemAt ar k)
+                    sum = (sum + (EvgSceneRig.absD((itemAt ar k))))
+                    k = (k + 1)
+                }
+                push restMean (sum / 16.0)
+            }
+            i = (i + 1)
+        }
+        def am:int 0
+        while (am < 2) {
+            def amount:double 1.0
+            if (am == 1) {
+                amount = 1.6
+            }
+            def ph:int 0
+            while (ph < 16) {
+                scene.walkPose(((to_double ph) / 16.0) amount)
+                def r:int 0
+                def s:int 0
+                while (s < (array_length surf)) {
+                    def o2:EvgSceneObject (itemAt surf s)
+                    if ((EvgSceneModel.surfaceFlips(o2)) > (itemAt restFl s)) {
+                        c.fail((o2.name + " turns over in the walk"))
+                    }
+                    def ar2:[double] (this.cellAreas(o2))
+                    def k2:int 0
+                    while (k2 < (array_length ar2)) {
+                        def a0:double (itemAt rest r)
+                        ; (a sliver of a cell, at a deep hem cut, has no
+                        ; meaningful stretch)
+                        if ((EvgSceneRig.absD(a0)) > (0.25 * (itemAt restMean s))) {
+                            def st:double (EvgSceneRig.absD((((itemAt ar2 k2) / a0) - 1.0)))
+                            c.note(st)
+                            if (st > 0.6) {
+                                c.fail((o2.name + " tears in the walk"))
+                            }
+                        }
+                        r = (r + 1)
+                        k2 = (k2 + 1)
+                    }
+                    s = (s + 1)
+                }
+                if ((array_length surf) == 0) {
+                    c.note(0.0)
+                }
+                ph = (ph + 1)
+            }
+            am = (am + 1)
+        }
+        def q:int 0
+        ki = 0
+        while (ki < (array_length scene.objects)) {
+            def ko2:EvgSceneObject (itemAt scene.objects ki)
+            def kk2:int 0
+            while (kk2 < (array_length poseKeys)) {
+                def pk:string (itemAt poseKeys kk2)
+                if (ko2.has(pk)) {
+                    ko2.put(pk (itemAt keep q))
+                }
+                q = (q + 1)
+                kk2 = (kk2 + 1)
+            }
+            ki = (ki + 1)
+        }
+        scene.buildAll(scene.scale)
+    }
+
+    sfn absD:double (v:double) {
+        if (v < 0.0) {
+            return (0.0 - v)
+        }
+        return v
+    }
+
     fn reset:void () {
         def c:EvgRigCheck (this.check("reset"))
         def before:[double] (this.allPoints())
