@@ -319,6 +319,29 @@ class EvgBitmapTracer {
         }
     }
 
+    ; The posterize half of a colour trace, without the path fitting: palette
+    ; into palR/palG/palB, a palette index per pixel in `labels` (-1 = not
+    ; painted) and the page background in `bgMask`. Returns the palette size.
+    ; StrokeTrace (EvgStrokeTracer) paints these regions with brush strokes
+    ; instead of tracing their outlines.
+    fn posterize:int (palR:[int] palG:[int] palB:[int]) {
+        this.syncOptions()
+        def want:int options.colorCount
+        if (want < 2) {
+            want = 2
+        }
+        this.smoothPlanes()
+        this.detectBackground()
+        this.buildFlatMask()
+        this.buildPalette(want 0 palR palG palB)
+        def k:int (array_length palR)
+        if (k == 0) {
+            return 0
+        }
+        this.assignLabels(palR palG palB)
+        return k
+    }
+
     fn getCommands:[PathCommand] () {
         return commands
     }

@@ -124,6 +124,8 @@ const RGR_SUITES = [
   "EVGHostTreeTest.rgr",
   "EVGPatchTest.rgr",
   "EvgBitmapTracerTest.rgr",
+  "EvgStrokeTracerTest.rgr",
+  "EvgSceneFitterTest.rgr",
   "EVGEffectTest.rgr",
   "EVGRelayoutTest.rgr",
   "EVGRetainTest.rgr",

@@ -1,0 +1,14 @@
+# Frog: the hypothesis, written by eye. The eyes sit in sockets on top of
+# the head; the mouth is the same mouth object as the cat's, only wide.
+limb    leg_l   -      pts=34,94;24,103;15,107 wl=3,3,2 wr=3,3,2 tipRound=0.5 rootRound=0.5 color=#4f9a40
+limb    leg_r   -      pts=80,94;90,103;99,107 wl=3,3,2 wr=3,3,2 tipRound=0.5 rootRound=0.5 color=#4f9a40
+ellipse body    -      cx=57 cy=88 rx=32 ry=20 color=#5cae4a
+ellipse belly   body   cx=57 cy=92 rx=19 ry=12 color=#c9e7a4
+head    head    -      cx=57 cy=60 rx=36 ry=21 color=#6cc457
+ellipse socket_l head  cx=37 cy=41 rx=11 ry=11 color=#6cc457
+ellipse socket_r head  cx=77 cy=41 rx=11 ry=11 color=#6cc457
+eye     eye_l   socket_l cx=37 cy=40 w=7.5 h=7.5 iris=5 pupil=4.5 gazeX=0.1 gazeY=0.1
+eye     eye_r   socket_r cx=77 cy=40 w=7.5 h=7.5 iris=5 pupil=4.5 gazeX=-0.1 gazeY=0.1
+ellipse cheek_l head   cx=29 cy=64 rx=5 ry=3 color=#f29ab0
+ellipse cheek_r head   cx=85 cy=64 rx=5 ry=3 color=#f29ab0
+mouth   mouth   head   x0=34 y0=62 x1=80 y1=62 upper=5 lower=2.5 tongueW=4 tongueH=1 cheekLX=-1.5 cheekLY=-1 cheekRX=1.5 cheekRY=-1

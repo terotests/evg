@@ -1,0 +1,872 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgSceneFitterTest.rgr — Semantic Stroke Reconstruction (scene model + fit)
+; ==============================================================================
+;
+;   npm run storm:test   (or compile and run this file on its own)
+; ==============================================================================
+
+Import "EvgSceneFitter.rgr"
+Import "EvgSceneRig.rgr"
+Import "EvgTest.rgr"
+
+class EvgSceneFitterTest {
+
+    sfn m@(main):void () {
+        def test (new EvgSceneFitterTest())
+        def t:EvgTest (EvgTest.forSuite("evg/scene_fitter"))
+        test.testSceneTextRoundTrip(t)
+        test.testEyeStaysInsideItsOpening(t)
+        test.testClosedEyeIsALine(t)
+        test.testTongueStaysInTheMouth(t)
+        test.testFitFindsTheDisk(t)
+        test.testSvgNestsChildren(t)
+        test.testStructuralStroke(t)
+        test.testListsRoundTrip(t)
+        test.testMaterialFollowsTheSpine(t)
+        test.testMaterialFrameAndExport(t)
+        test.testMuzzleSharesItsAnchors(t)
+        test.testStructuralLineFollowsItsOwner(t)
+        test.testStructuralOnlyPart(t)
+        test.testBudgetCutsByRank(t)
+        test.testInkContour(t)
+        test.testSpineTypes(t)
+        test.testSkewKeepsThePadOnTheLip(t)
+        test.testRigChecks(t)
+        test.testOverlapFindsTheSameEdge(t)
+        test.testShutEyeHidesItsInside(t)
+        test.testRemovedLineLeavesTheScene(t)
+        test.testSimplifyMergesADoubledLine(t)
+        test.testContourOfARectangle(t)
+        test.testTracedSilhouetteKeepsCorners(t)
+        test.testTracedStrokesFollowTheirOwner(t)
+        test.testRibbonProfileAndCopy(t)
+        test.testParallelStripesBecomeOneRibbon(t)
+        test.testSurfacePatch(t)
+        test.testSurfaceFromPolygon(t)
+        test.testMirrorInstance(t)
+        test.testWalkCycle(t)
+        test.testLocalBudget(t)
+        t.summary()
+    }
+
+    sfn absD:double (v:double) {
+        if (v < 0.0) {
+            return (0.0 - v)
+        }
+        return v
+    }
+
+    fn testSceneTextRoundTrip:void (t:EvgTest) {
+        def text:string "size 40 30\nhead h - cx=20 cy=15 rx=8 ry=9 jaw=0.8 color=#e0b070\n# a comment\neye e h cx=18 cy=13 w=2 h=1.5 iris=1.2 gazeX=-0.3 iris=#503020\nblob b - pts=1,2;10,2;10,9 color=#2040a0\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        t.eqInt("three objects" (array_length sc.objects) 3)
+        def e:EvgSceneObject (sc.find("e"))
+        t.eqStr("parent" e.parent "h")
+        t.ok("gaze read" ((EvgSceneFitterTest.absD(((e.get("gazeX")) + 0.3))) < 0.001))
+        t.eqInt("part colour read" (itemAt e.partR (e.partIndex("iris"))) 80)
+        def b:EvgSceneObject (sc.find("b"))
+        t.eqInt("blob points" (EvgSceneModel.pointCount(b)) 3)
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("text round trip" (again.toText()) (sc.toText()))
+    }
+
+    ; iris, pupil and shine never leave the sclera, wherever the eye looks
+    fn testEyeStaysInsideItsOpening:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("eye e - cx=20 cy=20 w=5 h=3 iris=3 pupil=1.5 gazeX=1 gazeY=-1 tilt=10\n"))
+        def e:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(e 1.0)
+        t.eqInt("five parts" (array_length e.parts) 5)
+        def ca:double (cos (EvgSceneModel.rad(10.0)))
+        def sa:double (sin (EvgSceneModel.rad(10.0)))
+        def worst:double 0.0
+        def p:int 1
+        while (p < 4) {
+            def s:EvgBrushStroke (itemAt e.parts p)
+            def k:int 0
+            while (k < (array_length s.sx)) {
+                def dx:double ((itemAt s.sx k) - 20.0)
+                def dy:double ((itemAt s.sy k) - 20.0)
+                def u:double ((dx * ca) + (dy * sa))
+                def v:double ((dy * ca) - (dx * sa))
+                def q:double (((u * u) / 25.0) + ((v * v) / 9.0))
+                if (q > worst) {
+                    worst = q
+                }
+                k = (k + 1)
+            }
+            p = (p + 1)
+        }
+        t.ok("iris inside the sclera" (worst < 1.08))
+    }
+
+    fn testClosedEyeIsALine:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("eye e - cx=20 cy=20 w=5 h=3\n"))
+        def e:EvgSceneObject (itemAt sc.objects 0)
+        e.put("open" 0.0)
+        EvgSceneModel.build(e 1.0)
+        def s:EvgBrushStroke (itemAt e.parts 0)
+        def minY:double 1000.0
+        def maxY:double (0.0 - 1000.0)
+        def k:int 0
+        while (k < (array_length s.sy)) {
+            def y:double (itemAt s.sy k)
+            if (y < minY) {
+                minY = y
+            }
+            if (y > maxY) {
+                maxY = y
+            }
+            k = (k + 1)
+        }
+        t.ok("closed sclera is flat" ((maxY - minY) < 0.5))
+    }
+
+    fn testTongueStaysInTheMouth:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("mouth m - x0=10 y0=20 x1=30 y1=20 upper=0 lower=6 tongueW=9 tongueH=6 tongueY=0.9\n"))
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(m 1.0)
+        def tg:EvgBrushStroke (itemAt m.parts (m.partIndex("tongue")))
+        def outside:int 0
+        def k:int 0
+        while (k < (array_length tg.px)) {
+            def x:double (itemAt tg.px k)
+            def y:double (itemAt tg.py k)
+            def tt:double ((x - 10.0) / 20.0)
+            def low:double (20.0 + (((4.0 * tt) * (1.0 - tt)) * 6.0))
+            if ((y < 19.99) || (y > (low + 0.01)) || (x < 9.99) || (x > 30.01)) {
+                outside = (outside + 1)
+            }
+            k = (k + 1)
+        }
+        t.eqInt("tongue control points in the opening" outside 0)
+    }
+
+    ; An orange disk; the hypothesis puts it a little off and too small.
+    fn testFitFindsTheDisk:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(50 50)
+        def y:int 0
+        while (y < 50) {
+            def x:int 0
+            while (x < 50) {
+                def dx:int (x - 25)
+                def dy:int (y - 24)
+                if (((dx * dx) + (dy * dy)) <= 100) {
+                    img.setPixelRGB(x y 220 140 60)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def sc:EvgScene (EvgScene.parse("ellipse disk - cx=22 cy=27 rx=7.5 ry=8 color=#808080\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 3))
+        f.fit()
+        def o:EvgSceneObject (itemAt sc.objects 0)
+        t.ok("found the centre x" ((EvgSceneFitterTest.absD(((o.get("cx")) - 25.5))) < 1.0))
+        t.ok("found the centre y" ((EvgSceneFitterTest.absD(((o.get("cy")) - 24.5))) < 1.0))
+        t.ok("found the size" ((EvgSceneFitterTest.absD(((o.get("rx")) - 10.3))) < 1.2))
+        t.ok("took the colour" ((EvgSceneFitterTest.absD(((to_double (itemAt o.partR 0)) - 220.0))) < 12.0))
+        t.ok("paper from the border" (sc.bgR > 250))
+        t.ok("closer than the hypothesis" (f.finalError < (f.initialError * 0.5)))
+    }
+
+    fn testSvgNestsChildren:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("size 40 40\nhead h - cx=20 cy=20 rx=10 ry=12\neye e h cx=17 cy=17 w=2 h=1.5\nnose n h cx=20 cy=23 w=2 h=1.5\n"))
+        sc.buildAll(2.0)
+        def svg:string (sc.toSvg(false))
+        def gh:int (indexOf svg "<g id=\"h\"")
+        def ge:int (indexOf svg "<g id=\"e\"")
+        def close:int (lastIndexOf svg "</g>")
+        t.ok("head group" (gh > 0))
+        t.ok("eye inside the head group" ((ge > gh) && (ge < close)))
+        t.ok("parts named" ((indexOf svg "id=\"e.iris\"") > 0))
+        def js:string (sc.toJson("t" ""))
+        t.ok("json lists the rig" ((indexOf js "\"rig\": [\"open\"") > 0))
+        t.ok("json names primitives" ((indexOf js "\"primitive\": \"bezier\"") > 0))
+        def anim:string (sc.toSvg(true))
+        t.ok("animated build-up" ((indexOf anim "<set attributeName=\"opacity\"") > 0))
+    }
+
+    ; a spine straight down with a wide left side: the outline reaches
+    ; further to the viewer's left than to the right
+    fn testStructuralStroke:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ear e - pts=20,10;20,20;20,30;20,40 wl=2,8,8,2 wr=1,3,3,1\n"))
+        def e:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(e 1.0)
+        def s:EvgBrushStroke (itemAt e.parts 0)
+        t.ok("closed outline" s.closed)
+        def minX:double 1000.0
+        def maxX:double (0.0 - 1000.0)
+        def maxY:double (0.0 - 1000.0)
+        def k:int 0
+        while (k < (array_length s.sx)) {
+            if ((itemAt s.sx k) < minX) {
+                minX = (itemAt s.sx k)
+            }
+            if ((itemAt s.sx k) > maxX) {
+                maxX = (itemAt s.sx k)
+            }
+            if ((itemAt s.sy k) > maxY) {
+                maxY = (itemAt s.sy k)
+            }
+            k = (k + 1)
+        }
+        t.ok("wide on the left" ((20.0 - minX) > 6.5))
+        t.ok("narrow on the right" ((maxX - 20.0) < 4.0))
+        t.ok("rounded tip past the spine end" (maxY > 40.3))
+        e.put("swing" 30.0)
+        EvgSceneModel.build(e 1.0)
+        def sp:EvgBrushStroke (EvgSceneModel.spineOf(e))
+        t.ok("swing bends the tip sideways" ((itemAt sp.px 3) < 10.0))
+    }
+
+    fn testListsRoundTrip:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=20 cy=20 rx=8 ry=9 sil=0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15\near e h pts=1,2;3,4 wl=1,2 wr=3,4\n"))
+        def txt:string (sc.toText())
+        t.ok("silhouette list written" ((indexOf txt "sil=0,1,2,3") > 0))
+        t.ok("width lists written" ((indexOf txt "wl=1,2 wr=3,4") > 0))
+        def again:EvgScene (EvgScene.parse(txt))
+        t.eqStr("lists round trip" (again.toText()) txt)
+        def hd:EvgSceneObject (sc.find("h"))
+        t.eqInt("silhouette is detail" (itemAt hd.fits (hd.indexOfKey("s3"))) 2)
+    }
+
+    ; the shade is fixed to the stroke's own (u, v): bend the spine and a
+    ; point at the same (u, v) keeps its shade
+    fn testMaterialFollowsTheSpine:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ear e - pts=20,10;20,20;20,30;20,40 wl=4,6,6,3 wr=4,6,6,3 shadeA=0 shadeO=0 shadeS=0.3 shadow=#402010\n"))
+        def e:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(e 2.0)
+        def s:EvgBrushStroke (itemAt e.parts 0)
+        t.eqInt("spine frame" s.shadeMode 2)
+        ; left half lit, right half in shadow (angle 0: across, v > 0)
+        t.ok("left side lit" ((s.shadeAt((16.0 * 2.0) (25.0 * 2.0))) < 0.2))
+        t.ok("right side shaded" ((s.shadeAt((24.0 * 2.0) (25.0 * 2.0))) > 0.8))
+        def p0:[double] (s.shadePoint(0.6 0.4))
+        def f0:double (s.shadeAt((itemAt p0 0) (itemAt p0 1)))
+        e.put("swing" 35.0)
+        EvgSceneModel.build(e 2.0)
+        def s2:EvgBrushStroke (itemAt e.parts 0)
+        def p1:[double] (s2.shadePoint(0.6 0.4))
+        t.ok("the point moved with the bend" ((EvgSceneFitterTest.absD(((itemAt p1 0) - (itemAt p0 0)))) > 3.0))
+        t.ok("and kept its shade" ((EvgSceneFitterTest.absD(((s2.shadeAt((itemAt p1 0) (itemAt p1 1))) - f0))) < 0.08))
+        t.ok("band path" ((strlen (s2.shadeBandData(2.0))) > 20))
+    }
+
+    fn testMaterialFrameAndExport:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("size 40 40\nellipse m - cx=20 cy=20 rx=10 ry=8 shadeA=90 shadeO=0.3 shadeS=0.2 color=#f0d0a0 shadow=#a08060\n"))
+        sc.buildAll(2.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def s:EvgBrushStroke (itemAt m.parts 0)
+        t.eqInt("ellipse frame" s.shadeMode 1)
+        t.ok("top lit" ((s.shadeAt(40.0 26.0)) < 0.05))
+        t.ok("bottom shaded" ((s.shadeAt(40.0 54.0)) > 0.95))
+        t.eqStr("shadow colour" (s.shadeHex()) "#a08060")
+        def svg:string (sc.toSvg(false))
+        t.ok("svg shade clipped to the outline" ((indexOf svg "<clipPath id=\"clip-m-fill\"") > 0))
+        t.ok("svg soft shade" ((indexOf svg "feGaussianBlur") > 0))
+        sc.shadeSoftStyle = false
+        t.ok("drawn shade has no blur" ((indexOf (sc.toSvg(false)) "feGaussianBlur") < 0))
+        t.ok("json material" ((indexOf (sc.toJson("t" "")) "\"frame\": \"ellipse\"") > 0))
+        t.ok("text keeps the shadow" ((indexOf (sc.toText()) "shadow=#a08060") > 0))
+    }
+
+    ; the pad's lower edge is the mouth's upper edge, and both follow the
+    ; corners when the rig smiles
+    fn testMuzzleSharesItsAnchors:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=20 upper=1 lower=6 padH=4\n"))
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        EvgSceneModel.build(m 1.0)
+        t.eqInt("seven parts" (array_length m.parts) 7)
+        def inside:EvgBrushStroke (itemAt m.parts (m.partIndex("inside")))
+        def pad:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        ; the first seven control points of both run along the same upper edge
+        def same:boolean true
+        def k:int 0
+        while (k < 7) {
+            if (((EvgSceneFitterTest.absD(((itemAt inside.px k) - (itemAt pad.px k)))) > 0.001) || ((EvgSceneFitterTest.absD(((itemAt inside.py k) - (itemAt pad.py k)))) > 0.001)) {
+                same = false
+            }
+            k = (k + 1)
+        }
+        t.ok("pad and mouth share the upper lip" same)
+        def an:[double] (EvgSceneModel.anchorsOf(m))
+        t.ok("upper lip anchor" ((EvgSceneFitterTest.absD(((itemAt an 5) - 21.0))) < 0.001))
+        t.ok("jaw anchor" ((EvgSceneFitterTest.absD(((itemAt an 7) - 27.0))) < 0.001))
+        m.put("smile" 2.0)
+        EvgSceneModel.build(m 1.0)
+        def pad2:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        t.ok("smile lifts the pad's corner too" ((EvgSceneFitterTest.absD(((itemAt pad2.py 0) - 18.0))) < 0.001))
+        m.put("open" 0.5)
+        t.ok("open scales the jaw" ((EvgSceneFitterTest.absD(((itemAt (EvgSceneModel.anchorsOf(m)) 7) - 22.0))) < 0.001))
+        t.ok("json lists the anchors" ((indexOf (sc.toJson("t" "")) "\"cornerL\": [10, 18]") > 0))
+    }
+
+    ; a StructuralLine lives in its owner's (u, v): it moves, opens and
+    ; smiles with it
+    fn testStructuralLineFollowsItsOwner:void (t:EvgTest) {
+        def text:string "head h - cx=20 cy=20 rx=10 ry=12\nsline crease h pts=-0.5,0;0,-0.5;0.5,0 width=1\neye e h cx=16 cy=18 w=3 h=2\nsline lower e pts=-1,1;0,1;1,1\nmuzzle m h x0=14 y0=26 x1=26 y1=26 upper=1 lower=4\nsline dimple m pts=0,0;-0.2,-1\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.buildAll(1.0)
+        def ln:EvgSceneObject (sc.find("crease"))
+        def st:EvgBrushStroke (itemAt ln.parts 0)
+        t.ok("line point at the owner's (u, v)" (((EvgSceneFitterTest.absD(((itemAt st.px 0) - 15.0))) < 0.001) && ((EvgSceneFitterTest.absD(((itemAt st.py 0) - 20.0))) < 0.001)))
+        t.ok("uv steps are about 0.75 px" ((EvgSceneFitterTest.absD(((itemAt ln.steps (ln.indexOfKey("p0x"))) - 0.075))) < 0.001))
+        sc.setParam("h" "cx" 23.0)
+        def st2:EvgBrushStroke (itemAt ln.parts 0)
+        t.ok("line moves with its owner" ((EvgSceneFitterTest.absD(((itemAt st2.px 0) - 18.0))) < 0.001))
+        sc.setParam("e" "open" 0.0)
+        def lo:EvgSceneObject (sc.find("lower"))
+        def ls:EvgBrushStroke (itemAt lo.parts 0)
+        t.ok("lower lid line closes with the eye" ((EvgSceneFitterTest.absD(((itemAt ls.py 1) - 18.0))) < 0.1))
+        sc.setParam("m" "smile" 2.0)
+        def dm:EvgSceneObject (sc.find("dimple"))
+        def ds:EvgBrushStroke (itemAt dm.parts 0)
+        t.ok("dimple starts at the smiling corner" (((EvgSceneFitterTest.absD(((itemAt ds.px 0) - 14.0))) < 0.001) && ((EvgSceneFitterTest.absD(((itemAt ds.py 0) - 24.0))) < 0.001)))
+        t.ok("text keeps the line" ((indexOf (sc.toText()) "sline crease h pts=-0.5,0;0,-0.5;0.5,0") >= 0))
+        t.ok("json names the owner frame" ((indexOf (sc.toJson("t" "")) "\"owner\": \"h\", \"frame\": \"ellipse\"") > 0))
+        t.ok("svg nests the line in its owner" ((indexOf (sc.toSvg(false)) "<g id=\"crease\" data-type=\"sline\"") > (indexOf (sc.toSvg(false)) "<g id=\"h\"")))
+    }
+
+    ; a structural-only part is built (the rig uses it) but never painted
+    fn testStructuralOnlyPart:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=20 upper=1 lower=6 padH=4 hide=pad\n"))
+        sc.buildAll(1.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def pi:int (m.partIndex("pad"))
+        t.ok("pad is structural" (m.isHidden(pi)))
+        def ps:EvgBrushStroke (itemAt m.parts pi)
+        t.ok("pad is still built" ((array_length ps.px) > 4))
+        t.ok("pad is not painted" (ps.alive == false))
+        t.eqInt("painted primitives" (sc.visibleCount()) 6)
+        t.ok("text keeps hide=" ((indexOf (sc.toText()) "hide=pad") > 0))
+        t.ok("svg marks it structural" ((indexOf (sc.toSvg(false)) "id=\"m.pad\" data-role=\"structural\"") > 0))
+        t.ok("json marks it invisible" ((indexOf (sc.toJson("t" "")) "\"visible\": false") > 0))
+    }
+
+    ; the primitive budget paints the first n parts of the progressive order
+    fn testBudgetCutsByRank:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=20 cy=20 rx=10 ry=12 rank=0\neye e h cx=16 cy=18 w=3 h=2 rank=1,2,3,5,4\n"))
+        sc.budget = 3
+        sc.buildAll(1.0)
+        t.eqInt("three painted" (sc.visibleCount()) 3)
+        def e:EvgSceneObject (sc.find("e"))
+        def ir:EvgBrushStroke (itemAt e.parts 1)
+        def pu:EvgBrushStroke (itemAt e.parts 2)
+        t.ok("iris within the budget" ir.alive)
+        t.ok("pupil cut" (pu.alive == false))
+        t.ok("svg leaves cut parts out" ((indexOf (sc.toSvg(false)) "id=\"e.shine\"") < 0))
+        t.ok("text keeps the ranks" ((indexOf (sc.toText()) "rank=1,2,3,5,4") > 0))
+        def ls:EvgScene (EvgScene.parse("sline l h pts=0,0;1,1\n"))
+        t.eqInt("level of a searched line" (EvgSceneModel.partLevel((itemAt ls.objects 0) 0)) 3)
+    }
+
+    ; the contour is a structural line of the shape itself
+    fn testInkContour:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ellipse b - cx=20 cy=20 rx=10 ry=8\nellipse c - cx=20 cy=20 rx=10 ry=8 ink=1.2\n"))
+        sc.buildAll(1.0)
+        def b:EvgSceneObject (sc.find("b"))
+        def c:EvgSceneObject (sc.find("c"))
+        t.eqInt("no ink: one primitive counted" (sc.partCount()) 3)
+        def bi:EvgBrushStroke (itemAt b.parts 1)
+        t.ok("absent ink is not painted" (bi.alive == false))
+        def ink:EvgBrushStroke (itemAt c.parts 1)
+        t.ok("ink is an open stroke" (ink.closed == false))
+        t.ok("ink closes on the outline" ((EvgSceneFitterTest.absD(((itemAt ink.px 0) - (itemAt ink.px ((array_length ink.px) - 1))))) < 0.001))
+        sc.setParam("c" "cx" 25.0)
+        def ci:EvgBrushStroke (itemAt c.parts 1)
+        t.ok("ink follows the shape" ((EvgSceneFitterTest.absD(((itemAt ci.px 0) - 35.0))) < 0.001))
+        t.ok("svg skips an absent ink" ((indexOf (sc.toSvg(false)) "id=\"b.ink\"") < 0))
+    }
+
+    ; tail, wing, limb, leaf and beak are structural strokes like the ear
+    fn testSpineTypes:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("tail t - pts=10,10;20,14;30,12 wl=2,3,1 wr=2,3,1\nwing w - pts=10,30;30,32 wl=3,1 wr=3,1\n"))
+        sc.buildAll(1.0)
+        def tl:EvgSceneObject (sc.find("t"))
+        def ts:EvgBrushStroke (itemAt tl.parts 0)
+        t.ok("tail is a closed flap" ts.closed)
+        t.ok("tail has a spine frame" ((array_length ts.spx) > 3))
+        t.ok("tail can swing" (tl.has("swing")))
+        def wo:EvgSceneObject (sc.find("w"))
+        def ws:EvgBrushStroke (itemAt wo.parts 0)
+        t.ok("wing builds" ((array_length ws.px) > 10))
+    }
+
+    ; a turned mouth (skewed edges) keeps the pad on the lip
+    fn testSkewKeepsThePadOnTheLip:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("muzzle m - x0=10 y0=20 x1=30 y1=21 upper=1 lower=6 padH=4 skewU=0.2 skewL=-0.15 curl=1\n"))
+        sc.buildAll(1.0)
+        def m:EvgSceneObject (itemAt sc.objects 0)
+        def inside:EvgBrushStroke (itemAt m.parts 0)
+        def pad:EvgBrushStroke (itemAt m.parts (m.partIndex("pad")))
+        def same:boolean true
+        def k:int 0
+        while (k < 7) {
+            if (((EvgSceneFitterTest.absD(((itemAt inside.px k) - (itemAt pad.px k)))) > 0.001) || ((EvgSceneFitterTest.absD(((itemAt inside.py k) - (itemAt pad.py k)))) > 0.001)) {
+                same = false
+            }
+            k = (k + 1)
+        }
+        t.ok("skewed pad shares the lip" same)
+        def an:[double] (EvgSceneModel.anchorsOf(m))
+        t.ok("skew slides the upper lip anchor" ((itemAt an 4) > 22.0))
+    }
+
+    ; the animation tests pass on a scene that uses every rig
+    fn testRigChecks:void (t:EvgTest) {
+        def text:string "ear el - pts=10,10;6,20;5,30 wl=2,4,3 wr=2,4,3\nhead h - cx=20 cy=20 rx=10 ry=12\nsline jaw h pts=-0.5,0.7;0,0.9;0.5,0.7\neye e h cx=16 cy=18 w=3 h=2 gazeX=0.5\nsline lid e pts=-1,-1.4;0,-1.6;1,-1.4\nmuzzle m h x0=14 y0=26 x1=26 y1=26 upper=1 lower=4\nsline dimple m pts=0,0;-0.2,-1\nsline fold el pts=0.2,0;0.8,0.3\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.scale = 2.0
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("all eight animation checks pass" (rig.passed()) 8)
+        t.ok("report as json" ((indexOf (rig.toJson()) "\"test\": \"lines\", \"pass\": true") > 0))
+    }
+
+    ; two strokes along one edge overlap, a stroke beside it does not
+    fn testOverlapFindsTheSameEdge:void (t:EvgTest) {
+        def text:string "ellipse h - cx=30 cy=30 rx=25 ry=25\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4 width=1.5\nsline b h pts=-0.38,-0.42;0.02,-0.02;0.3,0.28 width=1.5\nsline c h pts=-0.4,0.3;-0.1,0.6;0.2,0.9 width=1.5\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.scale = 1.0
+        sc.buildAll(1.0)
+        t.eqInt("three line strokes" (sc.strokeCount()) 3)
+        t.eqInt("one doubled edge" (sc.overlapPairs()) 1)
+        def ao:EvgSceneObject (sc.find("a"))
+        def a:EvgBrushStroke (itemAt ao.parts 0)
+        def co:EvgSceneObject (sc.find("c"))
+        def c:EvgBrushStroke (itemAt co.parts 0)
+        t.ok("a stroke beside it is not the same edge" ((sc.strokeOverlap(a c)) < 0.5))
+        t.ok("overlaps also counted in the rig's poses" ((sc.overlapsInPoses()) >= 1))
+    }
+
+    ; a shut eye paints its lid only: no sclera, iris, pupil, shine, and no
+    ; line drawn inside the opening (a crease outside stays)
+    fn testShutEyeHidesItsInside:void (t:EvgTest) {
+        def text:string "eye e - cx=20 cy=20 w=5 h=3\nsline inner e pts=-0.5,0.2;0,0.4;0.5,0.2\nsline crease e pts=-1,-1.6;0,-1.9;1,-1.6\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.setParam("e" "open" 0.0)
+        sc.buildAll(1.0)
+        def e:EvgSceneObject (sc.find("e"))
+        def any:boolean false
+        def k:int 0
+        while (k < 4) {
+            def st:EvgBrushStroke (itemAt e.parts k)
+            if st.alive {
+                any = true
+            }
+            k = (k + 1)
+        }
+        t.ok("nothing of the eye under the lid" (any == false))
+        def lid:EvgBrushStroke (itemAt e.parts 4)
+        t.ok("the lid is the shut eye" lid.alive)
+        def innero:EvgSceneObject (sc.find("inner"))
+        def inner:EvgBrushStroke (itemAt innero.parts 0)
+        def creaseo:EvgSceneObject (sc.find("crease"))
+        def crease:EvgBrushStroke (itemAt creaseo.parts 0)
+        t.ok("a line inside the opening goes" (inner.alive == false))
+        t.ok("a crease outside stays" crease.alive)
+        t.ok("svg leaves the iris out" ((indexOf (sc.toSvg(false)) "id=\"e.iris\"") < 0))
+        sc.setParam("e" "open" 0.5)
+        sc.buildAll(1.0)
+        def ir:EvgBrushStroke (itemAt e.parts 1)
+        t.ok("a half-open eye shows its iris" ir.alive)
+    }
+
+    ; a line merged into another leaves the program
+    fn testRemovedLineLeavesTheScene:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("ellipse h - cx=30 cy=30 rx=25 ry=25\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4\n"))
+        sc.buildAll(1.0)
+        def a:EvgSceneObject (sc.find("a"))
+        a.removed = true
+        t.ok("text skips a removed line" ((indexOf (sc.toText()) "sline a") < 0))
+        t.eqInt("not counted" (sc.strokeCount()) 0)
+        sc.compact()
+        t.eqInt("compact drops it" (array_length sc.objects) 1)
+    }
+
+    ; the same dark line drawn twice becomes one stroke
+    fn testSimplifyMergesADoubledLine:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(60 60)
+        def y:int 0
+        while (y < 60) {
+            def x:int 0
+            while (x < 60) {
+                def dx:int (x - 30)
+                def dy:int (y - 30)
+                if (((dx * dx) + (dy * dy)) <= 600) {
+                    img.setPixelRGB(x y 224 192 144)
+                    def d:int (x - y)
+                    if ((d >= (0 - 1)) && (d <= 1) && (x >= 20) && (x <= 40)) {
+                        img.setPixelRGB(x y 60 40 30)
+                    }
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def text:string "ellipse h - cx=30 cy=30 rx=24.5 ry=24.5 color=#e0c090\nsline a h pts=-0.4,-0.4;0,0;0.4,0.4 width=2 line=#3c281e\nsline b h pts=-0.38,-0.42;0.02,-0.02;0.42,0.38 width=2 line=#3c281e\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 2))
+        f.rounds = 2
+        f.searchLinesOn = false
+        f.fit()
+        t.ok("the doubled edge was merged" (f.merged >= 1))
+        t.eqInt("one line stroke left" (sc.strokeCount()) 1)
+        t.eqInt("no overlap left" (sc.overlapPairs()) 0)
+        t.ok("simplify reports before and after" ((indexOf (f.simplifyJson()) "\"strokes\": [2, 1]") > 0))
+    }
+    fn testContourOfARectangle:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(16 14)
+        def sc:EvgScene (EvgScene.parse("ellipse h - cx=6 cy=5 rx=3 ry=3 color=#808080\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 1))
+        def m:[int] (EvgStrokeTracer.zerosI((f.w * f.h)))
+        def y:int 3
+        while (y < 9) {
+            def x:int 2
+            while (x < 10) {
+                set m ((y * f.w) + x) 1
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def b:[int] (f.maskBox(m 1))
+        def c:[double] (f.contourOf(m b))
+        t.eqInt("crack contour of an 8 by 6 block" (to_int ((array_length c) / 2)) 28)
+        def ok:boolean true
+        def i:int 0
+        def n:int (to_int ((array_length c) / 2))
+        while (i < n) {
+            def j:int ((i + 1) % n)
+            def d:double ((EvgSceneFitterTest.absD(((itemAt c (j * 2)) - (itemAt c (i * 2))))) + (EvgSceneFitterTest.absD(((itemAt c ((j * 2) + 1)) - (itemAt c ((i * 2) + 1))))))
+            if (d != 1.0) {
+                ok = false
+            }
+            i = (i + 1)
+        }
+        t.ok("contour steps one pixel corner at a time" ok)
+        def s:[double] (EvgSceneFitter.simplifyClosed(c 0.4 40))
+        t.eqInt("simplified to the four corners" (to_int ((array_length s) / 2)) 4)
+        def ol:[double] (EvgSceneFitter.outlineOf(c 1.0 0.4 40))
+        def cs:[double]
+        def q:int 2
+        while (q < (array_length ol)) {
+            push cs (itemAt ol q)
+            q = (q + 3)
+        }
+        t.eqInt("outline finds the four corners" (EvgSceneFitter.countOnes(cs)) 4)
+    }
+
+    fn testTracedSilhouetteKeepsCorners:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(60 60)
+        def y:int 0
+        while (y < 60) {
+            def x:int 0
+            while (x < 60) {
+                ; a triangle with its apex up: x within the sides at row y
+                def half:double (((to_double (y - 8)) / 42.0) * 22.0)
+                if ((y >= 8) && (y <= 50) && ((EvgSceneFitterTest.absD(((to_double x) - 30.0))) <= half)) {
+                    img.setPixelRGB(x y 90 90 110)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def sc:EvgScene (EvgScene.parse("ellipse h - cx=30 cy=36 rx=15 ry=13 color=#5a5a6e\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 2))
+        f.rounds = 2
+        f.searchLinesOn = false
+        f.simplifyOn = false
+        f.fit()
+        t.eqInt("the traced edge replaced the ellipse" f.tracedSil 1)
+        def r:EvgSceneObject (sc.find("h_sil"))
+        t.ok("silhouette is a region of h" ((r.type == "region") && (r.parent == "h")))
+        t.ok("the three tips are corners" ((EvgSceneFitter.countOnes((EvgSceneModel.listOf(r "c")))) >= 3))
+        t.ok("and only a few" ((EvgSceneFitter.countOnes((EvgSceneModel.listOf(r "c")))) <= 5))
+        t.ok("closer than the ellipse" (f.finalError < (f.initialError * 0.5)))
+    }
+    ; a traced region and a brush live in their owner's frame: text round
+    ; trip, corners and an asymmetric wedge, and they move with the owner
+    fn testTracedStrokesFollowTheirOwner:void (t:EvgTest) {
+        def text:string "head h - cx=20 cy=20 rx=10 ry=12\nregion patch h pts=-0.5,0;0,-0.5;0.5,0;0,0.5 cn=1,0,1,0\nbrush trim h pts=-0.5,0.2;0,0.4;0.5,0.2 wl=1,0.5,0 wr=0.2,0.2,0 cn=0,1,0\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("region and brush round trip" (again.toText()) (sc.toText()))
+        sc.buildAll(1.0)
+        def rg:EvgSceneObject (sc.find("patch"))
+        def rs:EvgBrushStroke (itemAt rg.parts 0)
+        t.ok("region is a closed fill" rs.closed)
+        t.ok("region passes its corner" ((EvgSceneFitterTest.nearest(rs 15.0 20.0)) < 0.6))
+        t.ok("region passes its smooth point" ((EvgSceneFitterTest.nearest(rs 20.0 14.0)) < 0.6))
+        def br:EvgSceneObject (sc.find("trim"))
+        def bs:EvgBrushStroke (itemAt br.parts 0)
+        ; the start (15, 22.4): wl 1 px along the normal (-ty, tx), which
+        ; is +y for a stroke running to +x; wr 0.2 px the other way
+        t.ok("brush is wide on its wl side" ((EvgSceneFitterTest.nearest(bs 15.0 23.4)) < 0.6))
+        t.ok("brush is thin on its wr side" ((EvgSceneFitterTest.nearest(bs 15.0 22.2)) < 0.6))
+        t.ok("brush ends in a wedge tip" ((EvgSceneFitterTest.nearest(bs 25.0 22.4)) < 0.6))
+        sc.setParam("h" "cx" 23.0)
+        def rs2:EvgBrushStroke (itemAt rg.parts 0)
+        def bs2:EvgBrushStroke (itemAt br.parts 0)
+        t.ok("region moves with its owner" ((EvgSceneFitterTest.nearest(rs2 18.0 20.0)) < 0.6))
+        t.ok("brush moves with its owner" ((EvgSceneFitterTest.nearest(bs2 28.0 22.4)) < 0.6))
+        sc.setParam("h" "rx" 20.0)
+        def rs3:EvgBrushStroke (itemAt rg.parts 0)
+        t.ok("region stretches with its owner" ((EvgSceneFitterTest.nearest(rs3 13.0 20.0)) < 0.6))
+    }
+
+    ; distance from (x, y) to the nearest outline point of a stroke
+    sfn nearest:double (s:EvgBrushStroke x:double y:double) {
+        def best:double 1000000.0
+        def k:int 0
+        while (k < (array_length s.px)) {
+            def dx:double ((itemAt s.px k) - x)
+            def dy:double ((itemAt s.py k) - y)
+            def d:double (sqrt ((dx * dx) + (dy * dy)))
+            if (d < best) {
+                best = d
+            }
+            k = (k + 1)
+        }
+        return best
+    }
+    ; a RibbonStroke: one operation, a band per profile part, a parallel
+    ; copy, all in the owner's frame
+    fn testRibbonProfileAndCopy:void (t:EvgTest) {
+        def text:string "head h - cx=20 cy=20 rx=10 ry=12\nribbon trim h pts=-0.5,0.2;0,0.2;0.5,0.2 wl=1,1,1 wr=1,1,1 cn=0,0,0 edgeW=0.2 shadeW=0.3 shineAt=0.5 shineW=0.2 rep=1 ru=0 rv=0.25\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("ribbon round trip" (again.toText()) (sc.toText()))
+        sc.buildAll(1.0)
+        def rb:EvgSceneObject (sc.find("trim"))
+        t.eqInt("eight bands built" (array_length rb.parts) 8)
+        t.eqInt("one operation, eight paths" ((sc.visibleCount()) - (sc.opCount())) 7)
+        ; the spine at y 22.4, wl along +y (1 px), rims 0.2 of the width
+        def ed:EvgBrushStroke (itemAt rb.parts (rb.partIndex("edge")))
+        def fl:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        def sh:EvgBrushStroke (itemAt rb.parts (rb.partIndex("shade")))
+        def f2:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill2")))
+        t.ok("edge spans the full width" ((EvgSceneFitterTest.nearest(ed 20.0 23.4)) < 0.3))
+        t.ok("fill sits inside the rims" ((EvgSceneFitterTest.nearest(fl 20.0 23.0)) < 0.3))
+        t.ok("shade on the wr side" ((EvgSceneFitterTest.nearest(sh 20.0 21.8)) < 0.3))
+        t.ok("copy offset by rv in the owner's frame" ((EvgSceneFitterTest.nearest(f2 20.0 26.0)) < 0.3))
+        sc.setParam("h" "cx" 23.0)
+        def f3:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill2")))
+        t.ok("copy moves with the owner" ((EvgSceneFitterTest.nearest(f3 23.0 26.0)) < 0.3))
+        sc.setParam("trim" "shineW" 0.0)
+        t.ok("a band left out is not painted" ((rb.shows((rb.partIndex("shine")))) == false))
+        t.ok("and not written as hidden" ((indexOf (sc.toText()) "hide=") < 0))
+    }
+
+    ; SurfacePatch: one operation; folds, trims and strokes in its frame
+    ; deform with it; the attachment stays when the hem sways
+    fn testSurfacePatch:void (t:EvgTest) {
+        def text:string "surface cape - ns=2 pts=10,10;10,50;40,10;40,50 nf=1 f0=0.5 fw=1 trimW=2 tl=1 tb=1 tr=0 color=#503070\nribbon seam cape pts=0.2,0.5;0.5,0.5;0.8,0.5 wl=1,1,1 wr=1,1,1 cn=0,0,0\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("surface round trip" (again.toText()) (sc.toText()))
+        sc.buildAll(1.0)
+        def o:EvgSceneObject (sc.find("cape"))
+        t.eqInt("nine parts built (fill, 4 folds, 3 trims, ink)" (array_length o.parts) 9)
+        t.eqInt("surface and ribbon: two operations" (sc.opCount()) 2)
+        def m:[double] (EvgSceneModel.surfacePoint(o 0.5 0.5))
+        t.ok("(0.5, 0.5) is the middle" ((EvgSceneModel.dist((itemAt m 0) (itemAt m 1) 25.0 30.0)) < 0.01))
+        t.ok("one fold painted, the others absent" ((o.shows((o.partIndex("fold0")))) && ((o.shows((o.partIndex("fold1")))) == false)))
+        t.ok("no trim on the right side" ((o.shows((o.partIndex("trimR")))) == false))
+        def fold:EvgBrushStroke (itemAt o.parts (o.partIndex("fold0")))
+        t.ok("the fold runs down the middle" ((EvgSceneFitterTest.nearest(fold 25.0 40.0)) < 1.6))
+        def trim:EvgBrushStroke (itemAt o.parts (o.partIndex("trimL")))
+        t.ok("the left trim is 2 px inside the edge" ((EvgSceneFitterTest.nearest(trim 12.0 30.0)) < 0.6))
+        def rb:EvgSceneObject (sc.find("seam"))
+        def f0:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        t.ok("the seam lies across the middle" ((EvgSceneFitterTest.nearest(f0 25.0 31.0)) < 0.6))
+        sc.setParam("cape" "sway" 8.0)
+        def top:[double] (EvgSceneModel.surfacePoint(o 0.5 0.0))
+        def hem:[double] (EvgSceneModel.surfacePoint(o 0.5 1.0))
+        t.ok("the attachment stays" ((EvgSceneModel.dist((itemAt top 0) (itemAt top 1) 25.0 10.0)) < 0.01))
+        t.ok("the hem sways" ((EvgSceneModel.dist((itemAt hem 0) (itemAt hem 1) 33.0 50.0)) < 0.01))
+        def f1:EvgBrushStroke (itemAt rb.parts (rb.partIndex("fill")))
+        t.ok("the seam goes with the cloth (v² of the sway)" ((EvgSceneFitterTest.nearest(f1 27.0 31.0)) < 0.6))
+        sc.setParam("cape" "sway" 0.0)
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        if ((rig.passed()) < (array_length rig.checks)) {
+            print (rig.summary())
+        }
+        t.eqInt("rig checks pass" (rig.passed()) (array_length rig.checks))
+    }
+
+    ; a hypothesis polygon read as a hanging surface: the top edge is the
+    ; attachment, the hem is its lowest stretch (a notch included)
+    fn testSurfaceFromPolygon:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(40 60)
+        def sc:EvgScene (EvgScene.parse("blob cape - pts=12,5;8,20;6,50;14,52;18,40;24,40;28,52;36,50;34,20;30,5 color=#503070\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 1))
+        def s:EvgSceneObject (f.surfaceFromBlob((sc.find("cape"))))
+        t.ok("a surface" ((s.removed == false) && (s.type == "surface")))
+        t.eqInt("three points a side" (to_int (s.get("ns"))) 3)
+        def a:[double] (EvgSceneModel.surfacePoint(s 0.0 0.0))
+        def b:[double] (EvgSceneModel.surfacePoint(s 1.0 0.0))
+        t.ok("attached at the top edge" (((EvgSceneModel.dist((itemAt a 0) (itemAt a 1) 12.0 5.0)) < 0.01) && ((EvgSceneModel.dist((itemAt b 0) (itemAt b 1) 30.0 5.0)) < 0.01)))
+        def c:[double] (EvgSceneModel.surfacePoint(s 0.0 1.0))
+        t.ok("the left side ends at the hem's corner" ((EvgSceneModel.dist((itemAt c 0) (itemAt c 1) 6.0 50.0)) < 0.01))
+        t.eqInt("the hem keeps the notch" ((EvgSceneModel.pointCount(s)) - 6) 4)
+    }
+
+    ; a detail of one boot as an instance in the other: mirrored across
+    ; its owner's frame, the template written once
+    fn testMirrorInstance:void (t:EvgTest) {
+        def text:string "limb leg_l - pts=30,10;28,30;27,50 wl=4,4,4 wr=4,4,4\nlimb leg_r - pts=50,10;52,30;53,50 wl=4,4,4 wr=4,4,4\nribbon trim_l leg_l pts=0.1,0.6;0.5,0.7;0.9,0.8 wl=1,1,0.5 wr=0.5,1,1 cn=0,0,0 shadeW=0.4\nribbon trim_r leg_r twin=trim_l mirror=1 du=0 dv=0 ws=1\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        def again:EvgScene (EvgScene.parse((sc.toText())))
+        t.eqStr("instance round trip" (again.toText()) (sc.toText()))
+        t.ok("the instance is written without points" ((indexOf (sc.toText()) "ribbon trim_r leg_r twin=trim_l") >= 0))
+        sc.buildAll(1.0)
+        def a:EvgSceneObject (sc.find("trim_l"))
+        def b:EvgSceneObject (sc.find("trim_r"))
+        def sa:EvgBrushStroke (itemAt a.parts (a.partIndex("fill")))
+        def sb:EvgBrushStroke (itemAt b.parts (b.partIndex("fill")))
+        def worst:double 0.0
+        def k:int 0
+        while (k < (array_length sa.px)) {
+            def d:double (EvgSceneFitterTest.nearest(sb (80.0 - (itemAt sa.px k)) (itemAt sa.py k)))
+            if (d > worst) {
+                worst = d
+            }
+            k = (k + 1)
+        }
+        t.ok("the instance mirrors the template" (worst < 0.6))
+        def ha:EvgBrushStroke (itemAt a.parts (a.partIndex("shade")))
+        def hb:EvgBrushStroke (itemAt b.parts (b.partIndex("shade")))
+        t.ok("its shade band on the mirrored side" ((EvgSceneFitterTest.nearest(hb (80.0 - (itemAt ha.px 0)) (itemAt ha.py 0))) < 0.8))
+        t.eqInt("one template" (sc.opCount()) 3)
+        t.eqInt("one instance" (sc.instanceCount()) 1)
+        sc.setParam("leg_r" "swing" 10.0)
+        def sb2:EvgBrushStroke (itemAt b.parts (b.partIndex("fill")))
+        t.ok("the instance follows its own owner" ((EvgSceneFitterTest.nearest(sb2 (itemAt sb.px 0) (itemAt sb.py 0))) > 0.5))
+        t.ok("the template stays" ((EvgSceneFitterTest.nearest(sa (itemAt sa.px 0) (itemAt sa.py 0))) < 0.01))
+    }
+
+    ; the walk cycle from the structure: the leg off the ground lifts, the
+    ; hem sways, the rest pose comes back
+    ; groups from the structure, and a budget dealt out by the groups' shares
+    fn testLocalBudget:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(40 40)
+        def sc:EvgScene (EvgScene.parse("blob body - pts=5,20;35,20;35,38;5,38\nhead h - cx=20 cy=10 rx=8 ry=7\neye e h cx=17 cy=9 w=2 h=1.5\near ea - pts=14,5;13,3;12,1 wl=2,1,1 wr=2,1,1\nlimb arm - pts=5,22;3,26;2,30 wl=2,2,2 wr=2,2,2\nblob hand arm pts=1,30;4,30;4,33;1,33\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 1))
+        t.eqInt("body" (f.groupOfObj((sc.find("body")))) 4)
+        t.eqInt("head is face" (f.groupOfObj((sc.find("h")))) 0)
+        t.eqInt("eye is face" (f.groupOfObj((sc.find("e")))) 0)
+        t.eqInt("ear" (f.groupOfObj((sc.find("ea")))) 1)
+        t.eqInt("the arm itself is body" (f.groupOfObj((sc.find("arm")))) 4)
+        t.eqInt("the end of the arm is a hand" (f.groupOfObj((sc.find("hand")))) 2)
+        clear f.groupOf
+        def gi:int 0
+        while (gi < 6) {
+            push f.groupOf (f.groupOfObj((itemAt sc.objects gi)))
+            gi = (gi + 1)
+        }
+        clear f.groupShare
+        push f.groupShare 0.5
+        push f.groupShare 0.1
+        push f.groupShare 0.1
+        push f.groupShare 0.0
+        push f.groupShare 0.3
+        ; six body details that each explain more than any of four eye details
+        def keys:[double]
+        def oi:[int]
+        def pi:[int]
+        def k:int 0
+        while (k < 10) {
+            def gain:double 10.0
+            def ob:int 2
+            if (k < 6) {
+                gain = (100.0 - (to_double k))
+                ob = 0
+            }
+            push keys (20000000000.0 - gain)
+            push oi ob
+            push pi k
+            k = (k + 1)
+        }
+        f.localBudgetOn = false
+        def go:[int] (f.rankOrder(keys oi pi))
+        def gface:int 0
+        def lface:int 0
+        f.localBudgetOn = true
+        def lo:[int] (f.rankOrder(keys oi pi))
+        k = 0
+        while (k < 4) {
+            if ((itemAt go k) >= 6) {
+                gface = (gface + 1)
+            }
+            if ((itemAt lo k) >= 6) {
+                lface = (lface + 1)
+            }
+            k = (k + 1)
+        }
+        t.eqInt("global order: the body's details first" gface 0)
+        t.ok("local budget: the face gets its share of the first four" (lface >= 2))
+        t.eqInt("all ten placed" (array_length lo) 10)
+    }
+
+    fn testWalkCycle:void (t:EvgTest) {
+        def text:string "blob torso - pts=30,10;50,10;52,40;28,40\nlimb leg_l - pts=34,40;33,60;33,80 wl=4,4,4 wr=4,4,4\nlimb leg_r - pts=46,40;47,60;47,80 wl=4,4,4 wr=4,4,4\nsurface cape - ns=2 pts=28,12;24,70;52,12;56,70\n"
+        def sc:EvgScene (EvgScene.parse(text))
+        sc.buildAll(1.0)
+        sc.walkPose(0.25 1.0)
+        def l:EvgSceneObject (sc.find("leg_l"))
+        def r:EvgSceneObject (sc.find("leg_r"))
+        def c:EvgSceneObject (sc.find("cape"))
+        t.ok("the left leg lifts" ((l.get("dy")) < -1.0))
+        t.ok("the right leg carries" ((EvgSceneModel.absD((r.get("dy")))) < 0.0001))
+        t.ok("the hem sways" ((EvgSceneModel.absD((c.get("sway")))) > 1.0))
+        sc.walkPose(0.75 1.0)
+        t.ok("then the right leg" (((r.get("dy")) < -1.0) && ((EvgSceneModel.absD((l.get("dy")))) < 0.0001)))
+        sc.restPose()
+        t.ok("rest pose back" (((l.get("dy")) == 0.0) && ((c.get("sway")) == 0.0)))
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("rig checks pass (walk included)" (rig.passed()) (array_length rig.checks))
+    }
+
+    ; two parallel stripes of one colour on one object: one ribbon drawn
+    ; twice (one drawing operation)
+    fn testParallelStripesBecomeOneRibbon:void (t:EvgTest) {
+        def img (new ImageBuffer())
+        img.init(80 80)
+        def y:int 0
+        while (y < 80) {
+            def x:int 0
+            while (x < 80) {
+                img.setPixelRGB(x y 240 238 245)
+                def dx:int (x - 40)
+                def dy:int (y - 40)
+                if (((dx * dx) + (dy * dy)) <= 900) {
+                    img.setPixelRGB(x y 90 60 130)
+                    ; stripes along x = y * 0.76 + c, 3 px wide, 8 px apart
+                    if ((y >= 24) && (y <= 58)) {
+                        def u:double ((to_double x) - ((to_double (y - 24)) * 0.76))
+                        if (((u >= 21.0) && (u < 24.0)) || ((u >= 29.0) && (u < 32.0))) {
+                            img.setPixelRGB(x y 220 170 60)
+                        }
+                    }
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def sc:EvgScene (EvgScene.parse("ellipse body - cx=40 cy=40 rx=29 ry=29 color=#5a3c82\n"))
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 3))
+        f.rounds = 2
+        f.searchLinesOn = false
+        f.simplifyOn = false
+        f.fit()
+        t.eqInt("the second stripe is a copy" f.parallelMerged 1)
+        t.eqInt("one ribbon left" (sc.countType("ribbon")) 1)
+    }
+}

@@ -1,0 +1,417 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; evg_stroke_cli.rgr — StrokeTrace from a command line
+; ==============================================================================
+;
+;   evg-stroke <input.png|.jpg> <outdir> [options]
+;
+; Writes into outdir, named after --name (default "strokes"):
+;   <name>.json         the strokes: path, width profile, colour, order, section
+;   <name>.svg          animated drawing (ink first, then the colours)
+;   <name>.static.svg   the finished picture
+;   <name>.png          the strokes rendered by StrokeTrace's own rasteriser
+;   <name>.compare.png  target | strokes | error | centrelines in time order
+;
+; Sections: --sections "eyes:42,22,85,42;nose:56,36,76,50" (source px, x0,y0,
+; x1,y1). Strokes are grouped by section. --focus eyes traces only that
+; section, at twice the scale, as its own result.
+; ==============================================================================
+
+Import "../EvgStrokeTracer.rgr"
+Import "pkg:image/PNGDecoder.rgr"
+Import "pkg:image/PNGEncoder.rgr"
+Import "pkg:image/JPEGDecoder.rgr"
+
+class EvgStrokeCli {
+
+    Constructor () {
+    }
+
+    sfn m@(main):void () {
+        def cli (new EvgStrokeCli())
+        cli.run()
+    }
+
+    sfn digitOf:int (ch:string) {
+        return (indexOf "0123456789" ch)
+    }
+
+    sfn parseDouble:double (s:string) {
+        def n:int (strlen s)
+        def i:int 0
+        def neg:boolean false
+        if (n > 0) {
+            def first:string (substring s 0 1)
+            if (first == "-") {
+                neg = true
+                i = 1
+            }
+        }
+        def whole:double 0.0
+        def stop:boolean false
+        while ((i < n) && (stop == false)) {
+            def d:int (EvgStrokeCli.digitOf((substring s i (i + 1))))
+            if (d < 0) {
+                stop = true
+            } {
+                whole = ((whole * 10.0) + (to_double d))
+                i = (i + 1)
+            }
+        }
+        if ((i < n) && ((substring s i (i + 1)) == ".")) {
+            i = (i + 1)
+            def sc:double 1.0
+            def more:boolean true
+            while ((i < n) && more) {
+                def d2:int (EvgStrokeCli.digitOf((substring s i (i + 1))))
+                if (d2 < 0) {
+                    more = false
+                } {
+                    sc = (sc / 10.0)
+                    whole = (whole + ((to_double d2) * sc))
+                    i = (i + 1)
+                }
+            }
+        }
+        if neg {
+            return (0.0 - whole)
+        }
+        return whole
+    }
+
+    sfn parseInt:int (s:string) {
+        return (to_int (EvgStrokeCli.parseDouble(s)))
+    }
+
+    sfn parseList:[double] (s:string) {
+        def out:[double]
+        def parts:[string] (strsplit s ",")
+        def i:int 0
+        while (i < (array_length parts)) {
+            def p:string (trim (itemAt parts i))
+            if ((strlen p) > 0) {
+                push out (EvgStrokeCli.parseDouble(p))
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    sfn parseSections:[EvgStrokeSection] (s:string) {
+        def out:[EvgStrokeSection]
+        def parts:[string] (strsplit s ";")
+        def i:int 0
+        while (i < (array_length parts)) {
+            def p:string (trim (itemAt parts i))
+            def colon:int (indexOf p ":")
+            if (colon > 0) {
+                def nm:string (substring p 0 colon)
+                def nums:[double] (EvgStrokeCli.parseList((substring p (colon + 1) (strlen p))))
+                if ((array_length nums) == 4) {
+                    push out (EvgStrokeSection.create(nm (itemAt nums 0) (itemAt nums 1) (itemAt nums 2) (itemAt nums 3)))
+                }
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    sfn lastSepOf:int (path:string) {
+        def a:int (lastIndexOf path "/")
+        def b:int (lastIndexOf path "\\")
+        if (b > a) {
+            return b
+        }
+        return a
+    }
+
+    sfn dirOf:string (path:string) {
+        def sep:int (EvgStrokeCli.lastSepOf(path))
+        if (sep < 0) {
+            return "."
+        }
+        return (substring path 0 sep)
+    }
+
+    sfn fileOf:string (path:string) {
+        def sep:int (EvgStrokeCli.lastSepOf(path))
+        if (sep < 0) {
+            return path
+        }
+        return (substring path (sep + 1) (strlen path))
+    }
+
+    fn applyOption:boolean (o:EvgStrokeOptions name:string value:string) {
+        if (name == "scale") {
+            o.scale = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "colorCount") {
+            o.colorCount = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "bgMode") {
+            o.bgMode = value
+            return true
+        }
+        if (name == "paletteBias") {
+            o.paletteBias = value
+            return true
+        }
+        if (name == "inkDark") {
+            o.inkDark = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "inkMax") {
+            o.inkMax = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "inkContrast") {
+            o.inkContrast = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "inkRadius") {
+            o.inkRadius = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "inkMinArea") {
+            o.inkMinArea = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "holeMaxArea") {
+            o.holeMaxArea = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "holeGap") {
+            o.holeGap = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "inkColors") {
+            o.inkColors = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "maxTurn") {
+            o.maxTurn = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "fillWidths") {
+            o.fillWidths = (EvgStrokeCli.parseList(value))
+            return true
+        }
+        if (name == "fillAngles") {
+            o.fillAngles = (EvgStrokeCli.parseList(value))
+            return true
+        }
+        if (name == "strokeCost") {
+            o.strokeCost = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "optimizeRounds") {
+            o.optimizeRounds = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "repairRounds") {
+            o.repairRounds = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "repairColors") {
+            o.repairColors = (EvgStrokeCli.parseInt(value))
+            return true
+        }
+        if (name == "repairError") {
+            o.repairError = (EvgStrokeCli.parseDouble(value))
+            return true
+        }
+        if (name == "debug") {
+            o.debug = (value != "0")
+            return true
+        }
+        if (name == "sections") {
+            o.sections = (EvgStrokeCli.parseSections(value))
+            return true
+        }
+        return false
+    }
+
+    fn decodeImage:ImageBuffer (bytes:buffer) {
+        def fail (new ImageBuffer())
+        fail.init(1 1)
+        if ((buffer_length bytes) < 4) {
+            return fail
+        }
+        def b0:int (buffer_get bytes 0)
+        def b1:int (buffer_get bytes 1)
+        if ((b0 == 137) && (b1 == 80)) {
+            def png (new PNGDecoder())
+            return (png.decodeBytes(bytes))
+        }
+        if ((b0 == 255) && (b1 == 216)) {
+            def jpg (new JPEGDecoder())
+            jpg.quiet = true
+            return (jpg.decodeBytes(bytes))
+        }
+        return fail
+    }
+
+    fn crop:ImageBuffer (img:ImageBuffer x0:int y0:int x1:int y1:int) {
+        def out (new ImageBuffer())
+        out.init((x1 - x0) (y1 - y0))
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                out.setPixel((x - x0) (y - y0) (img.getPixel(x y)))
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return out
+    }
+
+    fn printUsage:void () {
+        print "evg-stroke — bitmap to brush strokes (Ranger EvgStrokeTracer)"
+        print ""
+        print "  evg-stroke <input.png|.jpg> <outdir> [--name n] [--focus section]"
+        print "             [--sections \"eyes:x0,y0,x1,y1;nose:...\"] [--speed 1]"
+        print "             [--<option> value]"
+        print ""
+        print "Options are the fields of EvgStrokeOptions: scale colorCount inkDark"
+        print "inkMax inkContrast inkRadius inkMinArea inkColors maxTurn fillWidths"
+        print "fillAngles strokeCost holeMaxArea holeGap"
+        print "optimizeRounds repairRounds repairColors repairError paletteBias"
+        print "sections debug"
+    }
+
+    fn run:void () {
+        def argCount:int (shell_arg_cnt)
+        if (argCount < 2) {
+            this.printUsage()
+            return
+        }
+        def opts:EvgStrokeOptions (EvgStrokeOptions.defaults())
+        def positional:[string]
+        def name:string "strokes"
+        def focus:string ""
+        def speed:double 1.0
+        def bad:boolean false
+        def i:int 0
+        while (i < argCount) {
+            def arg:string (shell_arg i)
+            if ((indexOf arg "--") == 0) {
+                def key:string (substring arg 2 (strlen arg))
+                def value:string ""
+                def eq:int (indexOf key "=")
+                if (eq >= 0) {
+                    value = (substring key (eq + 1) (strlen key))
+                    key = (substring key 0 eq)
+                } {
+                    if ((i + 1) < argCount) {
+                        value = (shell_arg (i + 1))
+                        i = (i + 1)
+                    }
+                }
+                if (key == "name") {
+                    name = value
+                } {
+                    if (key == "focus") {
+                        focus = value
+                    } {
+                        if (key == "speed") {
+                            speed = (EvgStrokeCli.parseDouble(value))
+                        } {
+                            if ((this.applyOption(opts key value)) == false) {
+                                print ("unknown option --" + key)
+                                bad = true
+                            }
+                        }
+                    }
+                }
+            } {
+                push positional arg
+            }
+            i = (i + 1)
+        }
+        if (bad || ((array_length positional) != 2)) {
+            this.printUsage()
+            return
+        }
+        def inputPath:string (itemAt positional 0)
+        def outDir:string (itemAt positional 1)
+        def inDir:string (EvgStrokeCli.dirOf(inputPath))
+        def inFile:string (EvgStrokeCli.fileOf(inputPath))
+        if ((file_exists inDir inFile) == false) {
+            print ("no such file: " + inputPath)
+            return
+        }
+        def img:ImageBuffer (this.decodeImage((buffer_read_file inDir inFile)))
+        if ((img.width < 2) && (img.height < 2)) {
+            print ("not a PNG or JPEG this build can decode: " + inputPath)
+            return
+        }
+        def offX:int 0
+        def offY:int 0
+        if ((strlen focus) > 0) {
+            def found:boolean false
+            def k:int 0
+            while (k < (array_length opts.sections)) {
+                def sec:EvgStrokeSection (itemAt opts.sections k)
+                if (sec.name == focus) {
+                    found = true
+                    def x0:int (floor sec.x0)
+                    def y0:int (floor sec.y0)
+                    def x1:int ((floor sec.x1) + 1)
+                    def y1:int ((floor sec.y1) + 1)
+                    if (x0 < 0) {
+                        x0 = 0
+                    }
+                    if (y0 < 0) {
+                        y0 = 0
+                    }
+                    if (x1 > img.width) {
+                        x1 = img.width
+                    }
+                    if (y1 > img.height) {
+                        y1 = img.height
+                    }
+                    img = (this.crop(img x0 y0 x1 y1))
+                    offX = x0
+                    offY = y0
+                }
+                k = (k + 1)
+            }
+            if (found == false) {
+                print ("no section named " + focus)
+                return
+            }
+            ; a focused part gets twice the resolution and keeps its details
+            opts.scale = (opts.scale * 2)
+            opts.bgMode = "none"
+            opts.strokeCost = (opts.strokeCost * 0.5)
+            opts.inkMinArea = (opts.inkMinArea * 0.5)
+        }
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img opts))
+        tr.offsetX = (to_double offX)
+        tr.offsetY = (to_double offY)
+        tr.trace()
+        write_file outDir (name + ".json") (tr.toJson(name))
+        write_file outDir (name + ".svg") (tr.toSvg(true speed))
+        write_file outDir (name + ".static.svg") (tr.toSvg(false speed))
+        def enc (new PNGEncoder())
+        buffer_write_file outDir (name + ".png") (enc.encodeQuiet((tr.renderRaster())))
+        def enc2 (new PNGEncoder())
+        buffer_write_file outDir (name + ".compare.png") (enc2.encodeQuiet((tr.compareRaster())))
+        if opts.debug {
+            def enc3 (new PNGEncoder())
+            buffer_write_file outDir (name + ".debug.png") (enc3.encodeQuiet((tr.debugRaster())))
+        }
+        def ni:int 0
+        while (ni < (array_length tr.notes)) {
+            print ("  " + (itemAt tr.notes ni))
+            ni = (ni + 1)
+        }
+        print (name + ": " + (to_string (array_length tr.timeline)) + " strokes (" + (to_string tr.inkCount) + " ink, " + (to_string tr.fillCount) + " fill, " + (to_string tr.highlightCount) + " highlight), " + (to_string tr.layerCount) + " colour layers")
+        print ("  mean error " + (EvgBrushStroke.fmt((tr.meanError(tr.initialError)) 2)) + " → " + (EvgBrushStroke.fmt((tr.meanError(tr.finalError)) 2)) + " (optimiser removed " + (to_string tr.removedByOptimizer) + ", re-widthed " + (to_string tr.widenedByOptimizer) + ")")
+        print ("  brush path " + (EvgBrushStroke.fmt((tr.brushPath()) 1)) + " px, pen-up " + (EvgBrushStroke.fmt((tr.penUpTravel()) 1)) + " px, colour changes " + (to_string (tr.colourChanges())))
+    }
+}

@@ -1,0 +1,872 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgStrokeTypes.rgr — the data model of StrokeTrace (bitmap → brush strokes)
+; ==============================================================================
+;
+; A brush stroke is a centreline (Catmull-Rom through control points, written
+; out as cubic Béziers) and a width that changes along it. The width is not a
+; free curve: it is a brush model with a handful of parameters, because a real
+; brush cannot draw an arbitrary width profile —
+;
+;   width(t) = maxWidth * start(t) * end(t)
+;
+;   start(t)  rises from startWidth (fraction of maxWidth) to 1 over `attack`
+;             (fraction of the stroke length): 0.15-ish is a thin, pointed
+;             start, 0.6-ish a round press.
+;   end(t)    falls from 1 to endWidth over `release`: a long release is a
+;             slow fade, a short one an abrupt lift.
+;
+; Both ramps are smoothsteps. The exported widthProfile is this model sampled,
+; so a reader that only understands {t, width} pairs still draws the same thing.
+; ==============================================================================
+
+class EvgStrokeOptions {
+    ; Working resolution = source pixels * scale. The strokes come out in
+    ; source pixels; the scale only decides how finely widths are measured.
+    def scale:int 4
+    ; Colours for the fills (passed to the tracer's posterize).
+    def colorCount:int 12
+    ; EvgTraceOptions.paletteBias: "balanced" lets a small vivid area (a
+    ; tongue) claim a colour of its own.
+    def paletteBias:string "area"
+    ; EvgTraceOptions.bgMode: "auto" leaves the page colour unpainted (it is
+    ; the paper); "none" paints everything (a focused crop has no page).
+    def bgMode:string "auto"
+    ; Ink: a pixel is ink when its luma is under inkDark, or under inkMax and
+    ; at least inkContrast darker than the mean around it (inkRadius source px).
+    def inkDark:int 45
+    def inkMax:int 160
+    def inkContrast:int 25
+    def inkRadius:double 3.0
+    ; Ink components smaller than this (source px²) are dropped.
+    def inkMinArea:double 1.5
+    ; Light holes inside ink up to this size (source px²) are closed and
+    ; painted back over the ink as highlights.
+    def holeMaxArea:double 12.0
+    ; Gaps in the ink up to twice this (source px) are closed first.
+    def holeGap:double 1.0
+    ; At most this many ink colours (fewer colour changes for the painter).
+    def inkColors:int 4
+    ; A junction continues a stroke when the turn is under this many degrees.
+    def maxTurn:double 55.0
+    ; Brush widths tried for fills, in source px (widest first).
+    def fillWidths:[double]
+    ; Hatch angles tried for fills, in degrees.
+    def fillAngles:[double]
+    ; A stroke has to earn its place: it must remove at least this much
+    ; error (colour distance 0..441 summed over source px²) when it is
+    ; painted, and again when the optimiser tries leaving it out. Lower =
+    ; more strokes and more detail.
+    def strokeCost:double 300.0
+    ; Repair layers after the palette layers: pixels still further than
+    ; repairError from the target are clustered into repairColors colours and
+    ; painted like any other layer, repairRounds times.
+    def repairRounds:int 2
+    def repairColors:int 6
+    def repairError:double 28.0
+    ; Rounds of render-and-compare optimisation.
+    def optimizeRounds:int 2
+    ; Ink is drawn first in time but lies above the fills ("ink-under-wash").
+    def inkFirst:boolean true
+    def sections:[EvgStrokeSection]
+    ; write a debug image (ink mask, skeleton, labels)
+    def debug:boolean false
+
+    Constructor () {
+        def w:[double]
+        push w 7.0
+        push w 4.0
+        push w 2.2
+        push w 1.2
+        fillWidths = w
+        def a:[double]
+        push a 0.0
+        push a 30.0
+        push a 60.0
+        push a 90.0
+        push a 120.0
+        push a 150.0
+        fillAngles = a
+        def s:[EvgStrokeSection]
+        sections = s
+    }
+
+    sfn defaults:EvgStrokeOptions () {
+        return (new EvgStrokeOptions())
+    }
+}
+
+; A named part of the picture (source pixels). Strokes are assigned to the
+; section that holds most of their length; the CLI can also trace one section
+; on its own at a higher resolution.
+class EvgStrokeSection {
+    def name:string ""
+    def x0:double 0.0
+    def y0:double 0.0
+    def x1:double 0.0
+    def y1:double 0.0
+
+    Constructor () {
+    }
+
+    sfn create:EvgStrokeSection (name:string x0:double y0:double x1:double y1:double) {
+        def s (new EvgStrokeSection())
+        s.name = name
+        s.x0 = x0
+        s.y0 = y0
+        s.x1 = x1
+        s.y1 = y1
+        return s
+    }
+
+    fn contains:boolean (x:double y:double) {
+        return ((x >= x0) && (x <= x1) && (y >= y0) && (y <= y1))
+    }
+
+    fn area:double () {
+        return ((x1 - x0) * (y1 - y0))
+    }
+}
+
+class EvgBrushStroke {
+    def id:string ""
+    ; "ink" or "fill"
+    def kind:string "ink"
+    ; z-order: fills by layer (0 = first colour), ink above them all
+    def layer:int 0
+    ; time order (0 = first stroke painted)
+    def order:int 0
+    def section:string ""
+    def r:int 0
+    def g:int 0
+    def b:int 0
+    def opacity:double 1.0
+    ; Control points (working pixels).
+    def px:[double]
+    def py:[double]
+    ; Brush model.
+    def maxWidth:double 1.0
+    def startWidth:double 0.2
+    def attack:double 0.15
+    def endWidth:double 0.1
+    def release:double 0.2
+    ; Samples of the centreline: position, arc-length fraction, cached by
+    ; resample(). Spacing is in working pixels.
+    def sx:[double]
+    def sy:[double]
+    def st:[double]
+    def length:double 0.0
+    ; bookkeeping for the optimiser
+    def gain:double 0.0
+    def alive:boolean true
+    ; A closed shape (filled region) rather than a brush stroke: the control
+    ; points are a closed Catmull-Rom loop and the inside is painted.
+    def closed:boolean false
+    ; Material: a two-tone shade in the stroke's own coordinates (u along,
+    ; v across), so it bends and stretches with the geometry.
+    ;   d = cos(shadeAngle)·a + sin(shadeAngle)·b, shade = smoothstep around
+    ;   shadeOff over ±shadeSoft; colour = mix(r g b, r2 g2 b2, shade)
+    ; shadeMode 0: flat; 1: frame (closed shapes: a = u, b = v of the
+    ; ellipse frame, -1..1); 2: spine (structural strokes: a = v across,
+    ; -1 left edge .. 1 right edge, b = 2u - 1 root → tip)
+    def shadeMode:int 0
+    def shadeAngle:double 90.0
+    def shadeOff:double 0.3
+    def shadeSoft:double 0.4
+    def r2:int 0
+    def g2:int 0
+    def b2:int 0
+    ; frame: origin and the two (scaled) axes, working px
+    def fox:double 0.0
+    def foy:double 0.0
+    def fax:double 1.0
+    def fay:double 0.0
+    def fbx:double 0.0
+    def fby:double 1.0
+    ; spine: samples, unit normals (to the left side), half widths, u
+    def spx:[double]
+    def spy:[double]
+    def snx:[double]
+    def sny:[double]
+    def spl:[double]
+    def spr:[double]
+    def spu:[double]
+
+    Constructor () {
+        def s1:[double]
+        spx = s1
+        def s2:[double]
+        spy = s2
+        def s3:[double]
+        snx = s3
+        def s4:[double]
+        sny = s4
+        def s5:[double]
+        spl = s5
+        def s6:[double]
+        spr = s6
+        def s7:[double]
+        spu = s7
+        def a:[double]
+        px = a
+        def b2:[double]
+        py = b2
+        def c:[double]
+        sx = c
+        def d:[double]
+        sy = d
+        def e:[double]
+        st = e
+    }
+
+    fn segmentCount:int () {
+        def n:int (array_length px)
+        if (closed && (n > 2)) {
+            return n
+        }
+        return (n - 1)
+    }
+
+    fn nextIndex:int (i:int) {
+        def j:int (i + 1)
+        if (j >= (array_length px)) {
+            return 0
+        }
+        return j
+    }
+
+    fn pointCount:int () {
+        return (array_length px)
+    }
+
+    fn addPoint:void (x:double y:double) {
+        push px x
+        push py y
+    }
+
+    fn isDab:boolean () {
+        return (length < 0.5)
+    }
+
+    sfn smooth01:double (u:double) {
+        if (u <= 0.0) {
+            return 0.0
+        }
+        if (u >= 1.0) {
+            return 1.0
+        }
+        return ((u * u) * (3.0 - (2.0 * u)))
+    }
+
+    fn envelope:double (t:double) {
+        def s:double 1.0
+        if ((attack > 0.0) && (t < attack)) {
+            s = (startWidth + ((1.0 - startWidth) * (EvgBrushStroke.smooth01((t / attack)))))
+        }
+        def e:double 1.0
+        def fromEnd:double (1.0 - t)
+        if ((release > 0.0) && (fromEnd < release)) {
+            e = (endWidth + ((1.0 - endWidth) * (EvgBrushStroke.smooth01((fromEnd / release)))))
+        }
+        return (s * e)
+    }
+
+    fn widthAt:double (t:double) {
+        if (this.isDab()) {
+            return maxWidth
+        }
+        return (maxWidth * (this.envelope(t)))
+    }
+
+    ; "round" or "thin" start, "slow" or "abrupt" end — the words the brush
+    ; model is described with.
+    fn startKind:string () {
+        if (startWidth >= 0.45) {
+            return "round"
+        }
+        return "thin"
+    }
+
+    fn endKind:string () {
+        if (release >= 0.25) {
+            return "slow"
+        }
+        return "abrupt"
+    }
+
+    ; Catmull-Rom control points of segment i (between point i and i+1),
+    ; written into out = [c1x c1y c2x c2y].
+    fn bezierOf:void (i:int out:[double]) {
+        def n:int (array_length px)
+        def i0:int (i - 1)
+        def i2:int (i + 1)
+        def i3:int (i + 2)
+        if closed {
+            if (i0 < 0) {
+                i0 = (n - 1)
+            }
+            if (i2 >= n) {
+                i2 = (i2 - n)
+            }
+            if (i3 >= n) {
+                i3 = (i3 - n)
+            }
+        } {
+            if (i0 < 0) {
+                i0 = 0
+            }
+            if (i3 > (n - 1)) {
+                i3 = (n - 1)
+            }
+        }
+        def x0:double (itemAt px i0)
+        def y0:double (itemAt py i0)
+        def x1:double (itemAt px i)
+        def y1:double (itemAt py i)
+        def x2:double (itemAt px i2)
+        def y2:double (itemAt py i2)
+        def x3:double (itemAt px i3)
+        def y3:double (itemAt py i3)
+        set out 0 (x1 + ((x2 - x0) / 6.0))
+        set out 1 (y1 + ((y2 - y0) / 6.0))
+        set out 2 (x2 - ((x3 - x1) / 6.0))
+        set out 3 (y2 - ((y3 - y1) / 6.0))
+    }
+
+    ; Sample the centreline every `step` working pixels (approximately).
+    fn resample:void (step:double) {
+        clear sx
+        clear sy
+        clear st
+        def n:int (array_length px)
+        if (n == 0) {
+            length = 0.0
+            return
+        }
+        push sx (itemAt px 0)
+        push sy (itemAt py 0)
+        def cum:[double]
+        push cum 0.0
+        def c:[double]
+        push c 0.0
+        push c 0.0
+        push c 0.0
+        push c 0.0
+        def total:double 0.0
+        def i:int 0
+        def segs:int (this.segmentCount())
+        while (i < segs) {
+            this.bezierOf(i c)
+            def x1:double (itemAt px i)
+            def y1:double (itemAt py i)
+            def x2:double (itemAt px (this.nextIndex(i)))
+            def y2:double (itemAt py (this.nextIndex(i)))
+            def dx:double (x2 - x1)
+            def dy:double (y2 - y1)
+            def chord:double (sqrt ((dx * dx) + (dy * dy)))
+            def k:int ((floor (chord / step)) + 1)
+            def j:int 1
+            def lastX:double x1
+            def lastY:double y1
+            while (j <= k) {
+                def u:double ((to_double j) / (to_double k))
+                def v:double (1.0 - u)
+                def b0:double ((v * v) * v)
+                def b1:double ((3.0 * (v * v)) * u)
+                def b2:double ((3.0 * v) * (u * u))
+                def b3:double ((u * u) * u)
+                def qx:double ((b0 * x1) + (b1 * (itemAt c 0)) + (b2 * (itemAt c 2)) + (b3 * x2))
+                def qy:double ((b0 * y1) + (b1 * (itemAt c 1)) + (b2 * (itemAt c 3)) + (b3 * y2))
+                def ex:double (qx - lastX)
+                def ey:double (qy - lastY)
+                total = (total + (sqrt ((ex * ex) + (ey * ey))))
+                push sx qx
+                push sy qy
+                push cum total
+                lastX = qx
+                lastY = qy
+                j = (j + 1)
+            }
+            i = (i + 1)
+        }
+        length = total
+        def m:int (array_length cum)
+        def q:int 0
+        while (q < m) {
+            if (total > 0.0) {
+                push st ((itemAt cum q) / total)
+            } {
+                push st 0.0
+            }
+            q = (q + 1)
+        }
+    }
+
+    fn reverse:void () {
+        def n:int (array_length px)
+        def nx:[double]
+        def ny:[double]
+        def i:int (n - 1)
+        while (i >= 0) {
+            push nx (itemAt px i)
+            push ny (itemAt py i)
+            i = (i - 1)
+        }
+        px = nx
+        py = ny
+        def sw:double startWidth
+        startWidth = endWidth
+        endWidth = sw
+        def at:double attack
+        attack = release
+        release = at
+        this.resample(1.0)
+    }
+
+    fn startX:double () {
+        return (itemAt px 0)
+    }
+
+    fn startY:double () {
+        return (itemAt py 0)
+    }
+
+    fn endX:double () {
+        return (itemAt px ((array_length px) - 1))
+    }
+
+    fn endY:double () {
+        return (itemAt py ((array_length py) - 1))
+    }
+
+    fn copy:EvgBrushStroke () {
+        def c (new EvgBrushStroke())
+        c.id = id
+        c.kind = kind
+        c.layer = layer
+        c.order = order
+        c.section = section
+        c.r = r
+        c.g = g
+        c.b = b
+        c.opacity = opacity
+        def i:int 0
+        while (i < (array_length px)) {
+            push c.px (itemAt px i)
+            push c.py (itemAt py i)
+            i = (i + 1)
+        }
+        c.maxWidth = maxWidth
+        c.startWidth = startWidth
+        c.attack = attack
+        c.endWidth = endWidth
+        c.release = release
+        c.gain = gain
+        c.alive = alive
+        c.closed = closed
+        c.shadeMode = shadeMode
+        c.shadeAngle = shadeAngle
+        c.shadeOff = shadeOff
+        c.shadeSoft = shadeSoft
+        c.r2 = r2
+        c.g2 = g2
+        c.b2 = b2
+        c.fox = fox
+        c.foy = foy
+        c.fax = fax
+        c.fay = fay
+        c.fbx = fbx
+        c.fby = fby
+        c.spx = spx
+        c.spy = spy
+        c.snx = snx
+        c.sny = sny
+        c.spl = spl
+        c.spr = spr
+        c.spu = spu
+        c.resample(1.0)
+        return c
+    }
+
+    ; the shade coordinate pair (a, b) of a point (working px)
+    fn shadeCoords:[double] (x:double y:double) {
+        def out:[double]
+        if (shadeMode == 1) {
+            ; solve o + u·A + v·B = p
+            def dx:double (x - fox)
+            def dy:double (y - foy)
+            def det:double ((fax * fby) - (fbx * fay))
+            if ((det < 0.000001) && (det > (0.0 - 0.000001))) {
+                det = 0.000001
+            }
+            push out (((dx * fby) - (dy * fbx)) / det)
+            push out (((fax * dy) - (fay * dx)) / det)
+            return out
+        }
+        def n:int (array_length spx)
+        def best:int 0
+        def bd:double 1000000000.0
+        def j:int 0
+        while (j < n) {
+            def ex:double (x - (itemAt spx j))
+            def ey:double (y - (itemAt spy j))
+            ; the sample the point lies across from, not merely the nearest:
+            ; an offset along the spine counts four times (a bend's inner
+            ; side is near samples it is not across from)
+            def along:double ((ex * (itemAt sny j)) - (ey * (itemAt snx j)))
+            def across:double ((ex * (itemAt snx j)) + (ey * (itemAt sny j)))
+            def d2:double (((along * along) * 4.0) + (across * across))
+            if (d2 < bd) {
+                bd = d2
+                best = j
+            }
+            j = (j + 1)
+        }
+        if (n == 0) {
+            push out 0.0
+            push out 0.0
+            return out
+        }
+        def sd:double (((x - (itemAt spx best)) * (itemAt snx best)) + ((y - (itemAt spy best)) * (itemAt sny best)))
+        def v:double 0.0
+        if (sd > 0.0) {
+            v = (0.0 - (sd / (EvgBrushStroke.atLeast((itemAt spl best) 0.2))))
+        } {
+            v = ((0.0 - sd) / (EvgBrushStroke.atLeast((itemAt spr best) 0.2)))
+        }
+        push out v
+        push out (((itemAt spu best) * 2.0) - 1.0)
+        return out
+    }
+
+    sfn atLeast:double (v:double lo:double) {
+        if (v < lo) {
+            return lo
+        }
+        return v
+    }
+
+    ; 0 = lit colour, 1 = shadow colour
+    fn shadeAt:double (x:double y:double) {
+        def c:[double] (this.shadeCoords(x y))
+        return (this.shadeOfCoords((itemAt c 0) (itemAt c 1)))
+    }
+
+    fn shadeOfCoords:double (a:double b:double) {
+        def rad:double ((shadeAngle * 3.141592653589793) / 180.0)
+        def d:double (((cos rad) * a) + ((sin rad) * b))
+        def soft:double (EvgBrushStroke.atLeast(shadeSoft 0.02))
+        return (EvgBrushStroke.smooth01(((((d - shadeOff) / soft) * 0.5) + 0.5)))
+    }
+
+    ; (a, b) shade coordinates → working px
+    fn shadePoint:[double] (a:double b:double) {
+        def out:[double]
+        if (shadeMode == 1) {
+            push out ((fox + (fax * a)) + (fbx * b))
+            push out ((foy + (fay * a)) + (fby * b))
+            return out
+        }
+        def n:int (array_length spx)
+        def u:double ((b + 1.0) * 0.5)
+        def v:double a
+        def f:double (u * (to_double (n - 1)))
+        def j:int (floor f)
+        if (j < 0) {
+            j = 0
+        }
+        if (j > (n - 2)) {
+            j = (n - 2)
+        }
+        def t:double (f - (to_double j))
+        def x:double (((itemAt spx j) * (1.0 - t)) + ((itemAt spx (j + 1)) * t))
+        def y:double (((itemAt spy j) * (1.0 - t)) + ((itemAt spy (j + 1)) * t))
+        def nx:double (((itemAt snx j) * (1.0 - t)) + ((itemAt snx (j + 1)) * t))
+        def ny:double (((itemAt sny j) * (1.0 - t)) + ((itemAt sny (j + 1)) * t))
+        def wl:double (((itemAt spl j) * (1.0 - t)) + ((itemAt spl (j + 1)) * t))
+        def wr:double (((itemAt spr j) * (1.0 - t)) + ((itemAt spr (j + 1)) * t))
+        if (v < 0.0) {
+            push out (x + ((nx * (0.0 - v)) * wl))
+            push out (y + ((ny * (0.0 - v)) * wl))
+        } {
+            push out (x - ((nx * v) * wr))
+            push out (y - ((ny * v) * wr))
+        }
+        return out
+    }
+
+    ; The shadow side as a closed path (output units): the half-plane
+    ; d >= shadeOff of the (a, b) square, mapped through the stroke's own
+    ; geometry. Painted clipped to the outline, blurred for a soft edge.
+    fn shadeBandData:string (unit:double) {
+        def rad:double ((shadeAngle * 3.141592653589793) / 180.0)
+        def ca:double (cos rad)
+        def sa:double (sin rad)
+        def lim:double 1.6
+        if (shadeMode == 2) {
+            lim = 1.15
+        }
+        ; square corners, clipped by ca·a + sa·b >= off (Sutherland–Hodgman)
+        def qa:[double]
+        def qb:[double]
+        push qa (0.0 - lim)
+        push qb (0.0 - lim)
+        push qa lim
+        push qb (0.0 - lim)
+        push qa lim
+        push qb lim
+        push qa (0.0 - lim)
+        push qb lim
+        def oa:[double]
+        def ob:[double]
+        def n:int 4
+        def i:int 0
+        while (i < n) {
+            def a0:double (itemAt qa i)
+            def b0:double (itemAt qb i)
+            def a1:double (itemAt qa ((i + 1) % n))
+            def b1:double (itemAt qb ((i + 1) % n))
+            def d0:double (((ca * a0) + (sa * b0)) - shadeOff)
+            def d1:double (((ca * a1) + (sa * b1)) - shadeOff)
+            if (d0 >= 0.0) {
+                push oa a0
+                push ob b0
+            }
+            if (((d0 >= 0.0) && (d1 < 0.0)) || ((d0 < 0.0) && (d1 >= 0.0))) {
+                def t:double (d0 / (d0 - d1))
+                push oa (a0 + ((a1 - a0) * t))
+                push ob (b0 + ((b1 - b0) * t))
+            }
+            i = (i + 1)
+        }
+        def m:int (array_length oa)
+        if (m < 3) {
+            return ""
+        }
+        def s:string ""
+        def k:int 0
+        while (k < m) {
+            def a2:double (itemAt oa k)
+            def b2:double (itemAt ob k)
+            def a3:double (itemAt oa ((k + 1) % m))
+            def b3:double (itemAt ob ((k + 1) % m))
+            def steps:int 16
+            def q:int 0
+            while (q < steps) {
+                def t2:double ((to_double q) / (to_double steps))
+                def pt:[double] (this.shadePoint((a2 + ((a3 - a2) * t2)) (b2 + ((b3 - b2) * t2))))
+                if ((k == 0) && (q == 0)) {
+                    s = (s + "M")
+                } {
+                    s = (s + " L")
+                }
+                s = (s + (EvgBrushStroke.fmt(((itemAt pt 0) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt pt 1) / unit) 2)))
+                q = (q + 1)
+            }
+            k = (k + 1)
+        }
+        return (s + " Z")
+    }
+
+    ; px width of the shade transition, for the SVG blur
+    fn shadeBlur:double () {
+        def rad:double ((shadeAngle * 3.141592653589793) / 180.0)
+        def scale:double 1.0
+        if (shadeMode == 1) {
+            def ax:double ((cos rad) * (sqrt ((fax * fax) + (fay * fay))))
+            def bx:double ((sin rad) * (sqrt ((fbx * fbx) + (fby * fby))))
+            scale = (sqrt ((ax * ax) + (bx * bx)))
+        } {
+            def n:int (array_length spl)
+            def sum:double 0.0
+            def i:int 0
+            while (i < n) {
+                sum = ((sum + (itemAt spl i)) + (itemAt spr i))
+                i = (i + 1)
+            }
+            def wavg:double 1.0
+            if (n > 0) {
+                wavg = (sum / (to_double (2 * n)))
+            }
+            def along:double (length * 0.5)
+            def ax2:double ((cos rad) * wavg)
+            def bx2:double ((sin rad) * along)
+            scale = (sqrt ((ax2 * ax2) + (bx2 * bx2)))
+        }
+        return (((EvgBrushStroke.atLeast(shadeSoft 0.02)) * scale) / 1.7)
+    }
+
+    fn shadeHex:string () {
+        return (EvgBrushStroke.hexOf(r2 g2 b2))
+    }
+
+    fn hex:string () {
+        return (EvgBrushStroke.hexOf(r g b))
+    }
+
+    sfn hexDigit:string (v:int) {
+        return (substring "0123456789abcdef" v (v + 1))
+    }
+
+    sfn hexOf:string (r:int g:int b:int) {
+        def s:string "#"
+        s = (s + (EvgBrushStroke.hexDigit((idiv r 16))) + (EvgBrushStroke.hexDigit((r - ((idiv r 16) * 16)))))
+        s = (s + (EvgBrushStroke.hexDigit((idiv g 16))) + (EvgBrushStroke.hexDigit((g - ((idiv g 16) * 16)))))
+        s = (s + (EvgBrushStroke.hexDigit((idiv b 16))) + (EvgBrushStroke.hexDigit((b - ((idiv b 16) * 16)))))
+        return s
+    }
+
+    ; Fixed-point number with up to `digits` decimals, trailing zeros dropped.
+    sfn fmt:string (v:double digits:int) {
+        def neg:boolean (v < 0.0)
+        def a:double v
+        if neg {
+            a = (0.0 - v)
+        }
+        def mul:int 1
+        def d:int 0
+        while (d < digits) {
+            mul = (mul * 10)
+            d = (d + 1)
+        }
+        def scaled:int (to_int ((a * (to_double mul)) + 0.5))
+        def whole:int (idiv scaled mul)
+        def frac:int (scaled - (whole * mul))
+        def s:string (to_string whole)
+        if (frac > 0) {
+            def fs:string (to_string frac)
+            while ((strlen fs) < digits) {
+                fs = ("0" + fs)
+            }
+            while (((strlen fs) > 0) && ((substring fs ((strlen fs) - 1) (strlen fs)) == "0")) {
+                fs = (substring fs 0 ((strlen fs) - 1))
+            }
+            s = (s + "." + fs)
+        }
+        if (neg && (scaled > 0)) {
+            s = ("-" + s)
+        }
+        return s
+    }
+
+    ; SVG path data of the centreline, in output units (working px / unit).
+    fn pathData:string (unit:double) {
+        def n:int (array_length px)
+        if (n == 0) {
+            return ""
+        }
+        def s:string ("M" + (EvgBrushStroke.fmt(((itemAt px 0) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt py 0) / unit) 2)))
+        if (n == 1) {
+            return s
+        }
+        def c:[double]
+        push c 0.0
+        push c 0.0
+        push c 0.0
+        push c 0.0
+        def i:int 0
+        def segs:int (this.segmentCount())
+        while (i < segs) {
+            this.bezierOf(i c)
+            def nx:int (this.nextIndex(i))
+            s = (s + " C" + (EvgBrushStroke.fmt(((itemAt c 0) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt c 1) / unit) 2)))
+            s = (s + " " + (EvgBrushStroke.fmt(((itemAt c 2) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt c 3) / unit) 2)))
+            s = (s + " " + (EvgBrushStroke.fmt(((itemAt px nx) / unit) 2)) + " " + (EvgBrushStroke.fmt(((itemAt py nx) / unit) 2)))
+            i = (i + 1)
+        }
+        if closed {
+            s = (s + " Z")
+        }
+        return s
+    }
+
+    ; Filled outline of the stroke (round caps), for an SVG painter that has
+    ; no variable-width stroke.
+    fn outlineData:string (unit:double) {
+        if closed {
+            return (this.pathData(unit))
+        }
+        def n:int (array_length sx)
+        if ((n < 2) || (this.isDab())) {
+            def cx:double ((itemAt px 0) / unit)
+            def cy:double ((itemAt py 0) / unit)
+            def rr:double ((maxWidth * 0.5) / unit)
+            def a:string (EvgBrushStroke.fmt(rr 2))
+            def s0:string ("M" + (EvgBrushStroke.fmt((cx - rr) 2)) + " " + (EvgBrushStroke.fmt(cy 2)))
+            s0 = (s0 + "a" + a + " " + a + " 0 1 0 " + (EvgBrushStroke.fmt((2.0 * rr) 2)) + " 0")
+            s0 = (s0 + "a" + a + " " + a + " 0 1 0 " + (EvgBrushStroke.fmt((0.0 - (2.0 * rr)) 2)) + " 0Z")
+            return s0
+        }
+        ; every ~1.5 output units
+        def stride:int (to_int ((1.2 * unit) + 0.5))
+        if (stride < 1) {
+            stride = 1
+        }
+        def idx:[int]
+        def i:int 0
+        while (i < n) {
+            push idx i
+            i = (i + stride)
+        }
+        if ((itemAt idx ((array_length idx) - 1)) != (n - 1)) {
+            push idx (n - 1)
+        }
+        def m:int (array_length idx)
+        def lx:[double]
+        def ly:[double]
+        def rx:[double]
+        def ry:[double]
+        def k:int 0
+        while (k < m) {
+            def j:int (itemAt idx k)
+            def ja:int (j - 1)
+            if (ja < 0) {
+                ja = 0
+            }
+            def jb:int (j + 1)
+            if (jb > (n - 1)) {
+                jb = (n - 1)
+            }
+            def tx:double ((itemAt sx jb) - (itemAt sx ja))
+            def ty:double ((itemAt sy jb) - (itemAt sy ja))
+            def tl:double (sqrt ((tx * tx) + (ty * ty)))
+            if (tl < 0.000001) {
+                tl = 1.0
+            }
+            def nx:double ((0.0 - ty) / tl)
+            def ny:double (tx / tl)
+            def hw:double ((this.widthAt((itemAt st j))) * 0.5)
+            push lx (((itemAt sx j) + (nx * hw)) / unit)
+            push ly (((itemAt sy j) + (ny * hw)) / unit)
+            push rx (((itemAt sx j) - (nx * hw)) / unit)
+            push ry (((itemAt sy j) - (ny * hw)) / unit)
+            k = (k + 1)
+        }
+        def s:string ("M" + (EvgBrushStroke.fmt((itemAt lx 0) 2)) + " " + (EvgBrushStroke.fmt((itemAt ly 0) 2)))
+        k = 1
+        while (k < m) {
+            s = (s + "L" + (EvgBrushStroke.fmt((itemAt lx k) 2)) + " " + (EvgBrushStroke.fmt((itemAt ly k) 2)))
+            k = (k + 1)
+        }
+        ; end cap: half circle from left to right side
+        def he:double ((this.widthAt(1.0)) * 0.5 / unit)
+        def hes:string (EvgBrushStroke.fmt(he 2))
+        if (he > 0.01) {
+            s = (s + "A" + hes + " " + hes + " 0 0 0 " + (EvgBrushStroke.fmt((itemAt rx (m - 1)) 2)) + " " + (EvgBrushStroke.fmt((itemAt ry (m - 1)) 2)))
+        } {
+            s = (s + "L" + (EvgBrushStroke.fmt((itemAt rx (m - 1)) 2)) + " " + (EvgBrushStroke.fmt((itemAt ry (m - 1)) 2)))
+        }
+        k = (m - 2)
+        while (k >= 0) {
+            s = (s + "L" + (EvgBrushStroke.fmt((itemAt rx k) 2)) + " " + (EvgBrushStroke.fmt((itemAt ry k) 2)))
+            k = (k - 1)
+        }
+        def hs:double ((this.widthAt(0.0)) * 0.5 / unit)
+        def hss:string (EvgBrushStroke.fmt(hs 2))
+        if (hs > 0.01) {
+            s = (s + "A" + hss + " " + hss + " 0 0 0 " + (EvgBrushStroke.fmt((itemAt lx 0) 2)) + " " + (EvgBrushStroke.fmt((itemAt ly 0) 2)))
+        }
+        return (s + "Z")
+    }
+}
