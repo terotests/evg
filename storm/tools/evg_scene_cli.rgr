@@ -96,7 +96,7 @@ class EvgSceneCli {
         print ""
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
         print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1] [--trace 0|1] [--ribbon 0|1]"
-        print "            [--surface 0|1] [--validate 0|1] [--twin 0|1] [--compete 0|1] [--landmarks g]"
+        print "            [--surface 0|1] [--validate 0|1] [--twin 0|1] [--compete 0|1] [--landmarks g] [--local 0|1]"
     }
 
     fn run:void () {
@@ -116,6 +116,7 @@ class EvgSceneCli {
         def twinOn:boolean true
         def competeOn:boolean true
         def landmarkGain:double 0.0
+        def localOn:boolean true
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -158,6 +159,9 @@ class EvgSceneCli {
                 }
                 if (key == "twin") {
                     twinOn = (value != "0")
+                }
+                if (key == "local") {
+                    localOn = (value != "0")
                 }
                 if (key == "landmarks") {
                     landmarkGain = (EvgSceneModel.num(value))
@@ -211,7 +215,20 @@ class EvgSceneCli {
         f.competeOn = competeOn
         f.landmarksOn = (landmarkGain > 0.0)
         f.landmarkGain = landmarkGain
+        f.localBudgetOn = localOn
         f.fit()
+        ; the same drawing ranked by one global order and by the semantic
+        ; local budget, at 80 and 160 operations
+        f.localBudgetOn = false
+        f.rankParts()
+        def g80:string (f.budgetLine(80))
+        def g160:string (f.budgetLine(160))
+        f.localBudgetOn = true
+        f.rankParts()
+        def l80:string (f.budgetLine(80))
+        def l160:string (f.budgetLine(160))
+        f.localBudgetOn = localOn
+        f.rankParts()
         ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
         buffer_write_file outDir (name + ".png") (enc.encodeQuiet((f.renderRaster())))
@@ -253,7 +270,7 @@ class EvgSceneCli {
         }
         sc.buildAll(f.scale)
         write_file outDir (name + ".scene") (sc.toText())
-        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.structureJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (rig.toJson()))))
+        write_file outDir (name + ".json") (sc.toJson(name ((f.statsJson()) + (f.structureJson()) + (f.traceJson()) + (f.simplifyJson()) + (f.lodJson()) + (f.budgetJson()) + (rig.toJson()))))
         write_file outDir (name + ".svg") (sc.toSvg(true))
         write_file outDir (name + ".static.svg") (sc.toSvg(false))
         print (name + ": " + (to_string (array_length sc.objects)) + " objects, " + (to_string (sc.visibleCount())) + " primitives painted (" + (to_string (sc.partCount())) + " built), " + (to_string (sc.countType("sline"))) + " structural lines, " + (to_string (sc.geometryParams())) + " geometric parameters, " + (to_string (sc.controlPoints())) + " control points")
@@ -291,6 +308,17 @@ class EvgSceneCli {
         print bl
         print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)) + " (at 40 operations " + (to_string (rig40.passed())) + "/" + (to_string (array_length rig40.checks)) + ", at 80 " + (to_string (rig80.passed())) + "/" + (to_string (array_length rig80.checks)) + ")")
         print (rig.summary())
+        print ("  budget global 80: " + g80)
+        print ("  budget local  80: " + l80)
+        print ("  budget global 160: " + g160)
+        print ("  budget local  160: " + l160)
+        def gsh:string "  local shares:"
+        def gi:int 0
+        while (gi < (array_length f.groupShare)) {
+            gsh = (gsh + " " + (EvgSceneFitter.groupName(gi)) + " " + (EvgBrushStroke.fmt(((itemAt f.groupShare gi) * 100.0) 0)) + " % (area " + (EvgBrushStroke.fmt(((itemAt f.groupArea gi) * 100.0) 0)) + " %, complexity " + (EvgBrushStroke.fmt((itemAt f.groupComplex gi) 2)) + ")")
+            gi = (gi + 1)
+        }
+        print gsh
         if ((rig40.passed()) < (array_length rig40.checks)) {
             print ("  at 40:")
             print (rig40.summary())

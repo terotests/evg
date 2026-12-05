@@ -105,6 +105,15 @@ class EvgSceneFitter {
     def lastRibbon:string ""
     def lastGain:double 0.0
     def landmarksOn:boolean false
+    ; semantic local budget: operations shared between groups of objects
+    def localBudgetOn:boolean true
+    def groupOf:[int]
+    def groupShare:[double]
+    def groupArea:[double]
+    def groupComplex:[double]
+    def faceMask:[int]
+    def faceBox:[int]
+    def rankGroup:[int]
     def landmarkGain:double 0.0
     ; the pixels the landmarks weigh (face silhouette, joints, hands)
     def landmarkMask:[int]
@@ -2502,6 +2511,8 @@ class EvgSceneFitter {
     ; searched lines), within a level by how much the picture loses
     ; without the part. Structural-only parts come last.
     fn rankParts:void () {
+        this.applyBudget((0 - 1))
+        this.computeGroups()
         def keys:[double]
         def objIdx:[int]
         def partIdx:[int]
@@ -2551,22 +2562,17 @@ class EvgSceneFitter {
             oi = (oi + 1)
         }
         def n:int (array_length keys)
-        def done:[int] (EvgStrokeTracer.zerosI(n))
+        def order:[int] (this.rankOrder(keys objIdx partIdx))
+        clear rankGroup
         def r:int 0
         while (r < n) {
-            def bi:int (0 - 1)
-            def bk:double 0.0
-            def i:int 0
-            while (i < n) {
-                if ((itemAt done i) == 0) {
-                    if ((bi < 0) || ((itemAt keys i) < bk)) {
-                        bi = i
-                        bk = (itemAt keys i)
-                    }
-                }
-                i = (i + 1)
+            def bi:int (itemAt order r)
+            if ((itemAt keys bi) >= 900000000000.0) {
+                ; structure only: not painted at any budget
+                push rankGroup (0 - 1)
+            } {
+                push rankGroup (itemAt groupOf (itemAt objIdx bi))
             }
-            set done bi 1
             def ro:EvgSceneObject (itemAt scene.objects (itemAt objIdx bi))
             if ((itemAt partIdx bi) < 0) {
                 def rp:int 0
@@ -2593,6 +2599,609 @@ class EvgSceneFitter {
             oi = (oi + 1)
         }
         this.sweepBudgets()
+    }
+
+    ; ----------------------------------------------------------------------
+    ; semantic local budget
+    ; ----------------------------------------------------------------------
+    ; The operations of a budget are shared between groups of objects read
+    ; from the structure, not spent in one global order: 0 face (the head
+    ; and what it owns: eyes, nose, mouth, brows and their details), 1 head
+    ; adjuncts (ears), 2 extremities (the end object of a limb chain: a
+    ; hand, a foot), 3 garments (surfaces and what they own), 4 the rest of
+    ; the body. A group's share is
+    ;   importance x visual complexity x animation sensitivity x sqrt(area)
+    ; Base shapes and features (levels 0 and 1) stay first for everyone;
+    ; the details after them are dealt out so that at every budget each
+    ; group has had about its share (a group that runs out leaves the rest
+    ; to the others). Within a group the order is by gain, an expressive
+    ; detail (on an eye, the mouth, a brow, the nose) counting double.
+
+    sfn groupName:string (g:int) {
+        if (g == 0) {
+            return "face"
+        }
+        if (g == 1) {
+            return "ears"
+        }
+        if (g == 2) {
+            return "hands/feet"
+        }
+        if (g == 3) {
+            return "garments"
+        }
+        return "body"
+    }
+
+    sfn isFaceType:boolean (t:string) {
+        return ((t == "head") || (t == "eye") || (t == "mouth") || (t == "muzzle") || (t == "nose") || (t == "brow"))
+    }
+
+    sfn isExpressiveType:boolean (t:string) {
+        return ((t == "eye") || (t == "mouth") || (t == "muzzle") || (t == "nose") || (t == "brow"))
+    }
+
+    ; the end object of a limb chain: owned by a spine stroke (not a tail
+    ; or an ear) and owning no spine stroke itself
+    fn isExtremity:boolean (a:EvgSceneObject) {
+        if ((strlen a.parent) == 0) {
+            return false
+        }
+        def p:EvgSceneObject (scene.find(a.parent))
+        if ((p.name != a.parent) || ((EvgSceneModel.isSpineType(p.type)) == false) || (p.type == "tail") || (p.type == "ear")) {
+            return false
+        }
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def c:EvgSceneObject (itemAt scene.objects i)
+            if ((c.removed == false) && (c.parent == a.name) && (EvgSceneModel.isSpineType(c.type))) {
+                return false
+            }
+            i = (i + 1)
+        }
+        return true
+    }
+
+    fn groupOfObj:int (o:EvgSceneObject) {
+        def best:int 4
+        def a:EvgSceneObject o
+        def guard:int 0
+        while (guard < 24) {
+            def g:int 4
+            if (a.type == "surface") {
+                g = 3
+            }
+            if (this.isExtremity(a)) {
+                g = 2
+            }
+            if (a.type == "ear") {
+                g = 1
+            }
+            if (EvgSceneFitter.isFaceType(a.type)) {
+                g = 0
+            }
+            if (g < best) {
+                best = g
+            }
+            if ((strlen a.parent) == 0) {
+                return best
+            }
+            def up:EvgSceneObject (scene.find(a.parent))
+            if (up.name != a.parent) {
+                return best
+            }
+            a = up
+            guard = (guard + 1)
+        }
+        return best
+    }
+
+    fn isExpressive:boolean (o:EvgSceneObject) {
+        def a:EvgSceneObject o
+        def guard:int 0
+        while (guard < 24) {
+            if (EvgSceneFitter.isExpressiveType(a.type)) {
+                return true
+            }
+            if ((strlen a.parent) == 0) {
+                return false
+            }
+            def up:EvgSceneObject (scene.find(a.parent))
+            if (up.name != a.parent) {
+                return false
+            }
+            a = up
+            guard = (guard + 1)
+        }
+        return false
+    }
+
+    ; groups, the face's pixels, and each group's share
+    fn computeGroups:void () {
+        clear groupOf
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            push groupOf (this.groupOfObj((itemAt scene.objects oi)))
+            oi = (oi + 1)
+        }
+        def ns:int (array_length canvas.strokes)
+        def strokeObj:[int] (EvgStrokeTracer.zerosI(ns))
+        def k:int 0
+        while (k < ns) {
+            set strokeObj k (0 - 1)
+            k = (k + 1)
+        }
+        oi = 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            def p:int 0
+            while (p < (array_length o.parts)) {
+                def idx:int (o.first + p)
+                if ((idx >= 0) && (idx < ns)) {
+                    set strokeObj idx oi
+                }
+                p = (p + 1)
+            }
+            oi = (oi + 1)
+        }
+        def top:[int] (this.topMap())
+        def area:[double] (EvgStrokeTracer.zerosD(5))
+        def grad:[double] (EvgStrokeTracer.zerosD(5))
+        def moving:[int] (EvgStrokeTracer.zerosI(5))
+        clear faceMask
+        def fx0:int w
+        def fy0:int h
+        def fx1:int 0
+        def fy1:int 0
+        def totA:double 0.0
+        def totG:double 0.0
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                def t:int (itemAt top i)
+                def g:int (0 - 1)
+                if (t >= 0) {
+                    def ob:int (itemAt strokeObj t)
+                    if (ob >= 0) {
+                        g = (itemAt groupOf ob)
+                    }
+                }
+                if (g == 0) {
+                    push faceMask 1
+                    fx0 = (EvgSceneFitter.minI(fx0 x))
+                    fy0 = (EvgSceneFitter.minI(fy0 y))
+                    fx1 = (EvgSceneFitter.maxI(fx1 (x + 1)))
+                    fy1 = (EvgSceneFitter.maxI(fy1 (y + 1)))
+                } {
+                    push faceMask 0
+                }
+                if (g >= 0) {
+                    def xa:int (EvgSceneFitter.maxI((x - 1) 0))
+                    def xb:int (EvgSceneFitter.minI((x + 1) (w - 1)))
+                    def ya:int (EvgSceneFitter.maxI((y - 1) 0))
+                    def yb:int (EvgSceneFitter.minI((y + 1) (h - 1)))
+                    def gx:double ((this.lumAt(xb y)) - (this.lumAt(xa y)))
+                    def gy:double ((this.lumAt(x yb)) - (this.lumAt(x ya)))
+                    def gm:double (sqrt ((gx * gx) + (gy * gy)))
+                    set area g ((itemAt area g) + 1.0)
+                    set grad g ((itemAt grad g) + gm)
+                    totA = (totA + 1.0)
+                    totG = (totG + gm)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        clear faceBox
+        push faceBox fx0
+        push faceBox fy0
+        push faceBox fx1
+        push faceBox fy1
+        ; what the rig moves: eyes and mouths (face), swinging strokes
+        oi = 0
+        while (oi < (array_length scene.objects)) {
+            def o2:EvgSceneObject (itemAt scene.objects oi)
+            if (o2.removed == false) {
+                def g2:int (itemAt groupOf oi)
+                if ((o2.type == "eye") || (o2.type == "mouth") || (o2.type == "muzzle")) {
+                    set moving g2 1
+                }
+            }
+            oi = (oi + 1)
+        }
+        def imp:[double]
+        push imp 3.0
+        push imp 1.5
+        push imp 1.5
+        push imp 0.7
+        push imp 1.0
+        def anim:[double]
+        push anim 1.0
+        push anim 1.2
+        push anim 1.2
+        push anim 1.1
+        push anim 1.0
+        if ((itemAt moving 0) > 0) {
+            set anim 0 1.5
+        }
+        clear groupShare
+        clear groupArea
+        clear groupComplex
+        def meanG:double (totG / (EvgSceneFitter.maxD(totA 1.0)))
+        def sum:double 0.0
+        def g3:int 0
+        while (g3 < 5) {
+            def a3:double (itemAt area g3)
+            def cx:double 1.0
+            if ((a3 > 0.0) && (meanG > 0.0)) {
+                cx = (EvgSceneFitter.clampD((((itemAt grad g3) / a3) / meanG) 0.5 2.0))
+            }
+            def sh:double 0.0
+            if (a3 > 0.0) {
+                sh = ((((itemAt imp g3) * cx) * (itemAt anim g3)) * (sqrt (a3 / (EvgSceneFitter.maxD(totA 1.0)))))
+            }
+            push groupShare sh
+            push groupArea (a3 / (EvgSceneFitter.maxD(totA 1.0)))
+            push groupComplex cx
+            sum = (sum + sh)
+            g3 = (g3 + 1)
+        }
+        g3 = 0
+        while (g3 < 5) {
+            if (sum > 0.0) {
+                set groupShare g3 ((itemAt groupShare g3) / sum)
+            }
+            g3 = (g3 + 1)
+        }
+    }
+
+    ; indices sorted by a key (smallest first)
+    sfn sortedBy:[int] (keys:[double] idx:[int]) {
+        def n:int (array_length idx)
+        def out:[int]
+        def done:[int] (EvgStrokeTracer.zerosI(n))
+        def r:int 0
+        while (r < n) {
+            def bi:int (0 - 1)
+            def bk:double 0.0
+            def i:int 0
+            while (i < n) {
+                if ((itemAt done i) == 0) {
+                    def kv:double (itemAt keys (itemAt idx i))
+                    if ((bi < 0) || (kv < bk)) {
+                        bi = i
+                        bk = kv
+                    }
+                }
+                i = (i + 1)
+            }
+            set done bi 1
+            push out (itemAt idx bi)
+            r = (r + 1)
+        }
+        return out
+    }
+
+    ; the painting order of the rank entries
+    fn rankOrder:[int] (keys:[double] objIdx:[int] partIdx:[int]) {
+        def n:int (array_length keys)
+        def all:[int]
+        def i:int 0
+        while (i < n) {
+            push all i
+            i = (i + 1)
+        }
+        if (localBudgetOn == false) {
+            return (EvgSceneFitter.sortedBy(keys all))
+        }
+        def first:[int]
+        def hid:[int]
+        def detail:[int]
+        def dk:[double] (EvgStrokeTracer.zerosD(n))
+        i = 0
+        while (i < n) {
+            def k:double (itemAt keys i)
+            if (k >= 900000000000.0) {
+                push hid i
+            } {
+                def lv:double (to_double (to_int ((k + 9000000000.0) / 10000000000.0)))
+                if (lv < 1.5) {
+                    push first i
+                } {
+                    def gain:double ((lv * 10000000000.0) - k)
+                    def o:EvgSceneObject (itemAt scene.objects (itemAt objIdx i))
+                    if (this.isExpressive(o)) {
+                        gain = (gain * 2.0)
+                    }
+                    set dk i ((lv * 10000000000.0) - gain)
+                    push detail i
+                }
+            }
+            i = (i + 1)
+        }
+        def out:[int] (EvgSceneFitter.sortedBy(keys first))
+        def sd:[int] (EvgSceneFitter.sortedBy(dk detail))
+        ; one queue per group, merged so that each group keeps its share
+        def qg:[int]
+        i = 0
+        while (i < (array_length sd)) {
+            push qg (itemAt groupOf (itemAt objIdx (itemAt sd i)))
+            i = (i + 1)
+        }
+        def used:[int] (EvgStrokeTracer.zerosI((array_length sd)))
+        def taken:[double] (EvgStrokeTracer.zerosD(5))
+        def left:int (array_length sd)
+        while (left > 0) {
+            ; the group furthest behind its share that still has details
+            def bg:int (0 - 1)
+            def bv:double 0.0
+            def g:int 0
+            while (g < 5) {
+                def has:boolean false
+                def j:int 0
+                while ((j < (array_length sd)) && (has == false)) {
+                    if (((itemAt used j) == 0) && ((itemAt qg j) == g)) {
+                        has = true
+                    }
+                    j = (j + 1)
+                }
+                if has {
+                    def sh:double (EvgSceneFitter.maxD((itemAt groupShare g) 0.000001))
+                    def v:double (((itemAt taken g) + 1.0) / sh)
+                    if ((bg < 0) || (v < bv)) {
+                        bg = g
+                        bv = v
+                    }
+                }
+                g = (g + 1)
+            }
+            def j2:int 0
+            def picked:boolean false
+            while ((j2 < (array_length sd)) && (picked == false)) {
+                if (((itemAt used j2) == 0) && ((itemAt qg j2) == bg)) {
+                    set used j2 1
+                    push out (itemAt sd j2)
+                    picked = true
+                }
+                j2 = (j2 + 1)
+            }
+            set taken bg ((itemAt taken bg) + 1.0)
+            left = (left - 1)
+        }
+        def sh2:[int] (EvgSceneFitter.sortedBy(keys hid))
+        i = 0
+        while (i < (array_length sh2)) {
+            push out (itemAt sh2 i)
+            i = (i + 1)
+        }
+        return out
+    }
+
+    ; drawing operations each group paints at budget b (a ribbon or a
+    ; surface once; instances not counted)
+    fn groupOps:[int] (b:int) {
+        def out:[int] (EvgStrokeTracer.zerosI(5))
+        def r:int 0
+        while ((r < (array_length rankGroup)) && ((b < 0) || (r < b))) {
+            def g:int (itemAt rankGroup r)
+            if (g >= 0) {
+                set out g ((itemAt out g) + 1)
+            }
+            r = (r + 1)
+        }
+        return out
+    }
+
+    ; mean error over the face's pixels
+    fn faceError:double () {
+        if ((array_length faceBox) < 4) {
+            return 0.0
+        }
+        def x0:int (itemAt faceBox 0)
+        def y0:int (itemAt faceBox 1)
+        def x1:int (itemAt faceBox 2)
+        def y1:int (itemAt faceBox 3)
+        if ((x1 <= x0) || (y1 <= y0)) {
+            return 0.0
+        }
+        def none (new EvgStrokeCoverage())
+        canvas.composite(x0 y0 x1 y1 (0 - 1) (0 - 1) none)
+        def sum:double 0.0
+        def n:double 0.0
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                def i:int ((y * w) + x)
+                if ((itemAt faceMask i) > 0) {
+                    def dr:double ((itemAt canvas.outR i) - (itemAt tr i))
+                    def dg:double ((itemAt canvas.outG i) - (itemAt tg i))
+                    def db:double ((itemAt canvas.outB i) - (itemAt tb i))
+                    sum = (sum + (sqrt (((dr * dr) + (dg * dg)) + (db * db))))
+                    n = (n + 1.0)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return (sum / (EvgSceneFitter.maxD(n 1.0)))
+    }
+
+    ; How the face animates at budget b: in five poses (rest, eyes shut,
+    ; gaze left, gaze right, mouth open) the drawing at b against the full
+    ; drawing in the same pose, mean colour distance over the face's box.
+    fn faceAnimError:double (b:int) {
+        if ((array_length faceBox) < 4) {
+            return 0.0
+        }
+        def x0:int (EvgSceneFitter.maxI(((itemAt faceBox 0) - 2) 0))
+        def y0:int (EvgSceneFitter.maxI(((itemAt faceBox 1) - 2) 0))
+        def x1:int (EvgSceneFitter.minI(((itemAt faceBox 2) + 2) w))
+        def y1:int (EvgSceneFitter.minI(((itemAt faceBox 3) + 2) h))
+        if ((x1 <= x0) || (y1 <= y0)) {
+            return 0.0
+        }
+        def none (new EvgStrokeCoverage())
+        def sum:double 0.0
+        def pose:int 0
+        while (pose < 5) {
+            def saved:[double] (this.setFacePose(pose))
+            this.applyBudget((0 - 1))
+            canvas.composite(x0 y0 x1 y1 (0 - 1) (0 - 1) none)
+            def fr:[double]
+            def fg:[double]
+            def fb:[double]
+            def y:int y0
+            while (y < y1) {
+                def x:int x0
+                while (x < x1) {
+                    def i:int ((y * w) + x)
+                    push fr (itemAt canvas.outR i)
+                    push fg (itemAt canvas.outG i)
+                    push fb (itemAt canvas.outB i)
+                    x = (x + 1)
+                }
+                y = (y + 1)
+            }
+            this.applyBudget(b)
+            canvas.composite(x0 y0 x1 y1 (0 - 1) (0 - 1) none)
+            def d:double 0.0
+            def k:int 0
+            y = y0
+            while (y < y1) {
+                def x2:int x0
+                while (x2 < x1) {
+                    def i2:int ((y * w) + x2)
+                    def dr:double ((itemAt canvas.outR i2) - (itemAt fr k))
+                    def dg:double ((itemAt canvas.outG i2) - (itemAt fg k))
+                    def db:double ((itemAt canvas.outB i2) - (itemAt fb k))
+                    d = (d + (sqrt (((dr * dr) + (dg * dg)) + (db * db))))
+                    k = (k + 1)
+                    x2 = (x2 + 1)
+                }
+                y = (y + 1)
+            }
+            sum = (sum + (d / (EvgSceneFitter.maxD((to_double k) 1.0))))
+            this.restoreFacePose(pose saved)
+            pose = (pose + 1)
+        }
+        this.applyBudget((0 - 1))
+        return (sum / 5.0)
+    }
+
+    ; pose 1 eyes shut, 2 gaze left, 3 gaze right, 4 mouth open; returns
+    ; the values it replaced, one per moved object
+    fn setFacePose:[double] (pose:int) {
+        def saved:[double]
+        def key:string (EvgSceneFitter.poseKey(pose))
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if ((o.removed == false) && (this.posedBy(o pose))) {
+                push saved (o.get(key))
+                def v:double 0.0
+                if (pose == 2) {
+                    v = (0.0 - 1.0)
+                }
+                if (pose == 3) {
+                    v = 1.0
+                }
+                if (pose == 4) {
+                    v = 1.2
+                }
+                o.put(key v)
+                this.rebuild(o)
+            }
+            i = (i + 1)
+        }
+        return saved
+    }
+
+    fn restoreFacePose:void (pose:int saved:[double]) {
+        def key:string (EvgSceneFitter.poseKey(pose))
+        def k:int 0
+        def i:int 0
+        while (i < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects i)
+            if ((o.removed == false) && (this.posedBy(o pose))) {
+                o.put(key (itemAt saved k))
+                this.rebuild(o)
+                k = (k + 1)
+            }
+            i = (i + 1)
+        }
+    }
+
+    sfn poseKey:string (pose:int) {
+        if ((pose == 2) || (pose == 3)) {
+            return "gazeX"
+        }
+        return "open"
+    }
+
+    fn posedBy:boolean (o:EvgSceneObject pose:int) {
+        if ((pose >= 1) && (pose <= 3)) {
+            return (o.type == "eye")
+        }
+        if (pose == 4) {
+            return ((o.type == "mouth") || (o.type == "muzzle"))
+        }
+        return false
+    }
+
+    ; one line of the budget comparison at b drawing operations
+    fn budgetLine:string (b:int) {
+        this.applyBudget(b)
+        def err:double (this.meanError((canvas.totalError())))
+        def fe:double (this.faceError())
+        def paths:int 0
+        def k:int 0
+        while (k < (array_length canvas.strokes)) {
+            def st:EvgBrushStroke (itemAt canvas.strokes k)
+            if st.alive {
+                paths = (paths + 1)
+            }
+            k = (k + 1)
+        }
+        def go:[int] (this.groupOps(b))
+        def ops:int 0
+        def gs:string ""
+        def g:int 0
+        while (g < 5) {
+            ops = (ops + (itemAt go g))
+            if (g > 0) {
+                gs = (gs + " ")
+            }
+            gs = (gs + (EvgSceneFitter.groupName(g)) + " " + (to_string (itemAt go g)))
+            g = (g + 1)
+        }
+        def fa:double (this.faceAnimError(b))
+        this.applyBudget((0 - 1))
+        return ("error " + (EvgBrushStroke.fmt(err 2)) + ", face " + (EvgBrushStroke.fmt(fe 2)) + ", face animation " + (EvgBrushStroke.fmt(fa 2)) + ", operations " + (to_string ops) + ", SVG paths " + (to_string paths) + " (" + gs + ")")
+    }
+
+    fn budgetJson:string () {
+        def s:string "  \"localBudget\": {\"on\": "
+        if localBudgetOn {
+            s = (s + "true")
+        } {
+            s = (s + "false")
+        }
+        s = (s + ", \"groups\": [")
+        def g:int 0
+        while (g < (array_length groupShare)) {
+            if (g > 0) {
+                s = (s + ", ")
+            }
+            def o80:[int] (this.groupOps(80))
+            def o160:[int] (this.groupOps(160))
+            s = (s + "{\"group\": \"" + (EvgSceneFitter.groupName(g)) + "\", \"share\": " + (EvgBrushStroke.fmt((itemAt groupShare g) 3)) + ", \"area\": " + (EvgBrushStroke.fmt((itemAt groupArea g) 3)) + ", \"complexity\": " + (EvgBrushStroke.fmt((itemAt groupComplex g) 2)) + ", \"ops80\": " + (to_string (itemAt o80 g)) + ", \"ops160\": " + (to_string (itemAt o160 g)) + "}")
+            g = (g + 1)
+        }
+        s = (s + "]},\n")
+        return s
     }
 
     ; a ribbon's rank key: level 2, the gain of all its bands together

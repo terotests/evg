@@ -572,8 +572,68 @@ wins, but the later tracing lands worse (without surfaces 19.4). Landmark
 weight 1.0 on the full-body cat: landmark-area error 28.5 → 26.5, total at
 80 operations 15.1 → 15.8; weight 0.5 on the head cat raised both.
 
+## Semantic local budget (2026-12-05)
+
+One global order spent a budget of 80 operations where the picture loses
+most pixel error, so the full-body figure's face got 14 of them and the
+cape and torso the rest. Now the budget is shared between groups read from
+the structure (`--local 0|1`, on by default):
+
+| group | objects |
+|---|---|
+| face | the head and everything it owns (eyes, nose, mouth, brows, their details) |
+| ears | ear strokes and what they own |
+| hands/feet | the end object of a limb chain (owned by a spine stroke, owning none) |
+| garments | surfaces and what they own |
+| body | the rest |
+
+A group's share is importance (face 3, ears 1.5, hands/feet 1.5, body 1,
+garments 0.7) × visual complexity (the target's mean gradient on the
+group's visible pixels against the figure's, 0.5–2) × animation
+sensitivity (face 1.5 when it has eyes or a mouth, swinging groups 1.2,
+surfaces 1.1) × √(the group's share of the visible area). Base shapes and
+features (levels 0 and 1) stay first for every group; the details after
+them are dealt out so that at every budget each group has had about its
+share, and a group that runs out leaves the rest to the others. Within a
+group the order is by gain, a detail of an eye, the mouth, a brow or the
+nose counting double. Because it is still one rank order, every budget
+(20, 40, 80, 160, …) gets its own share and the scene format and player
+are unchanged.
+
+Two new measures: the face error (mean colour distance on the pixels where
+the face group is the top layer) and the face animation error (in five
+poses: rest, eyes shut, gaze left, gaze right, mouth open, the drawing at
+the budget against the full drawing in the same pose, over the face's
+box). The run prints both orders side by side.
+
+Results (error = mean over the picture; face = mean over the face's
+pixels; face animation = the five-pose measure, 0 when the budget paints
+the whole face):
+
+| picture | budget | error global → local | face global → local | face animation global → local | face operations global → local |
+|---|---|---|---|---|---|
+| full-body cat | 80 | 15.06 → 16.74 | 43.5 → 31.1 | 17.2 → 8.1 | 14 → 32 |
+| full-body cat | 160 | 12.81 → 13.64 | 32.0 → 28.9 | 5.6 → 1.9 | 28 → 45 |
+| cat | 80 | 18.61 → 19.18 | 34.0 → 27.3 | 6.8 → 1.6 | 27 → 43 |
+| dog | 80 | 20.14 → 21.84 | 27.5 → 25.3 | 3.1 → 0.7 | 33 → 51 |
+| wolf | 80 | 17.04 → 19.93 | 31.3 → 30.7 | 2.6 → 1.3 | 34 → 52 |
+| elephant | 80 | 22.02 → 24.27 | 27.0 → 25.1 | 6.3 → 5.6 | 29 → 47 |
+| dolphin, orca | 80 | no change (77 operations in all) | | | |
+
+At 160 the head pictures paint everything either way. The local budget
+does what it is for: at 80 operations the full-body cat's face is as good
+as with 160 in the global order (31.1 against 32.0) and animates with
+half the error, and the head cat's face at 80 equals its full detail. The
+price is total error (+0.6 to +2.9 at 80), because the cape and the torso
+lose details that cover many pixels. Operations and SVG paths stay within
+the budget (paths 113 against 114 at 80 for the full-body cat).
+
 ## Not yet
 
+- The local budget's shares are static: a close-up, speech or a walk does
+  not yet move operations to the face, the mouth or the legs.
+- The face is measured by pixels on its own area and by the five-pose
+  animation error; there is no separate landmark, expression or style term.
 - The hypothesis is written by hand (or by an AI reading the picture); there
   is no automatic object detection.
 - One two-tone step per object; no highlights or brush texture.
