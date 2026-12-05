@@ -48,6 +48,7 @@ class EvgSceneFitterTest {
         test.testMirrorInstance(t)
         test.testWalkCycle(t)
         test.testLocalBudget(t)
+        test.testFaceGeometry(t)
         t.summary()
     }
 
@@ -799,6 +800,7 @@ class EvgSceneFitterTest {
         def gface:int 0
         def lface:int 0
         f.localBudgetOn = true
+        f.benefitOn = false
         def lo:[int] (f.rankOrder(keys oi pi))
         k = 0
         while (k < 4) {
@@ -813,6 +815,96 @@ class EvgSceneFitterTest {
         t.eqInt("global order: the body's details first" gface 0)
         t.ok("local budget: the face gets its share of the first four" (lface >= 2))
         t.eqInt("all ten placed" (array_length lo) 10)
+        ; by benefit: gain x the group's weight; the face's weight 3x the
+        ; body's makes an eye detail (gain 10, weight 4.5) beat none of the
+        ; body's (gain 95+, weight 1) but all of them are placed
+        clear f.groupW
+        push f.groupW 4.5
+        push f.groupW 1.8
+        push f.groupW 1.8
+        push f.groupW 0.77
+        push f.groupW 1.0
+        f.benefitOn = true
+        def bo:[int] (f.rankOrder(keys oi pi))
+        t.eqInt("benefit: the biggest gain x weight first" (itemAt bo 0) 0)
+        t.eqInt("benefit: all ten placed" (array_length bo) 10)
+    }
+
+    ; the face's geometry: a pointed eye keeps its iris inside, a slit
+    ; pupil stays in the iris, a doubled head outline keeps its shape
+    fn testFaceGeometry:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=20 cy=20 rx=10 ry=8 top=0.9 jaw=1.1 sil=0,1,2,0,-1,0,1,0,0,0,1,2,1,0,0,0\neye e h cx=17 cy=18 w=4 h=2 iris=1.8 pupil=0.8 gazeX=1 almond=0.8 slit=0.9\n"))
+        sc.buildAll(4.0)
+        def e:EvgSceneObject (sc.find("e"))
+        def iris:EvgBrushStroke (itemAt e.parts 1)
+        def worst:double 0.0
+        def k:int 0
+        while (k < (array_length iris.px)) {
+            def q:double (EvgSceneModel.eyeQ((((itemAt iris.px k) / 4.0) - 17.0) (((itemAt iris.py k) / 4.0) - 18.0) 4.0 2.0 0.8))
+            if (q > worst) {
+                worst = q
+            }
+            k = (k + 1)
+        }
+        t.ok("iris inside the pointed opening" (worst <= 1.0001))
+        t.ok("the corner is pointed" ((EvgSceneModel.eyeQ(3.6 0.5 4.0 2.0 0.8)) > (EvgSceneModel.eyeQ(3.6 0.5 4.0 2.0 0.0))))
+        def pu:EvgBrushStroke (itemAt e.parts 2)
+        def ymin:double 100000.0
+        def ymax:double (0.0 - 100000.0)
+        def xmin:double 100000.0
+        def xmax:double (0.0 - 100000.0)
+        k = 0
+        while (k < (array_length pu.px)) {
+            ymin = (EvgSceneFitterTest.minD2(ymin (itemAt pu.py k)))
+            ymax = (EvgSceneFitterTest.maxD2(ymax (itemAt pu.py k)))
+            xmin = (EvgSceneFitterTest.minD2(xmin (itemAt pu.px k)))
+            xmax = (EvgSceneFitterTest.maxD2(xmax (itemAt pu.px k)))
+            k = (k + 1)
+        }
+        t.ok("the slit is taller than wide" ((ymax - ymin) > ((xmax - xmin) * 1.5)))
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("rig passes with the pointed eye" (rig.passed()) (array_length rig.checks))
+        def img (new ImageBuffer())
+        img.init(40 40)
+        def f:EvgSceneFitter (EvgSceneFitter.create(img sc 2))
+        def h:EvgSceneObject (sc.find("h"))
+        def before:EvgBrushStroke (itemAt h.parts 0)
+        def bx:[double] (before.px)
+        def by:[double] (before.py)
+        f.doubleOutline(0)
+        def h2:EvgSceneObject (sc.find("h"))
+        t.ok("32 outline points" (h2.has("s31")))
+        def after:EvgBrushStroke (itemAt h2.parts 0)
+        ; every old outline point lies on the new outline (within a pixel)
+        def far:double 0.0
+        k = 0
+        while (k < (array_length bx)) {
+            def best:double 1000000.0
+            def j:int 0
+            while (j < (array_length after.px)) {
+                def dx:double ((itemAt after.px j) - (itemAt bx k))
+                def dy:double ((itemAt after.py j) - (itemAt by k))
+                best = (EvgSceneFitterTest.minD2(best (sqrt ((dx * dx) + (dy * dy)))))
+                j = (j + 1)
+            }
+            far = (EvgSceneFitterTest.maxD2(far best))
+            k = (k + 1)
+        }
+        t.ok("doubling keeps the shape" (far < 2.0))
+    }
+
+    sfn minD2:double (a:double b:double) {
+        if (a < b) {
+            return a
+        }
+        return b
+    }
+
+    sfn maxD2:double (a:double b:double) {
+        if (a > b) {
+            return a
+        }
+        return b
     }
 
     fn testWalkCycle:void (t:EvgTest) {

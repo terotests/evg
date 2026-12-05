@@ -97,6 +97,7 @@ class EvgSceneCli {
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
         print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1] [--trace 0|1] [--ribbon 0|1]"
         print "            [--surface 0|1] [--validate 0|1] [--twin 0|1] [--compete 0|1] [--landmarks g] [--local 0|1]"
+        print "            [--faceround 0|1] [--faceweight k] [--order share|benefit]"
     }
 
     fn run:void () {
@@ -117,6 +118,9 @@ class EvgSceneCli {
         def competeOn:boolean true
         def landmarkGain:double 0.0
         def localOn:boolean true
+        def faceRoundOn:boolean true
+        def faceWeight:double 1.0
+        def benefitOn:boolean true
         def i:int 0
         while (i < argCount) {
             def arg:string (shell_arg i)
@@ -159,6 +163,15 @@ class EvgSceneCli {
                 }
                 if (key == "twin") {
                     twinOn = (value != "0")
+                }
+                if (key == "faceround") {
+                    faceRoundOn = (value != "0")
+                }
+                if (key == "faceweight") {
+                    faceWeight = (EvgSceneModel.num(value))
+                }
+                if (key == "order") {
+                    benefitOn = (value != "share")
                 }
                 if (key == "local") {
                     localOn = (value != "0")
@@ -216,6 +229,9 @@ class EvgSceneCli {
         f.landmarksOn = (landmarkGain > 0.0)
         f.landmarkGain = landmarkGain
         f.localBudgetOn = localOn
+        f.benefitOn = benefitOn
+        f.faceRoundOn = faceRoundOn
+        f.faceWeight = faceWeight
         f.fit()
         ; the same drawing ranked by one global order and by the semantic
         ; local budget, at 80 and 160 operations
@@ -224,11 +240,40 @@ class EvgSceneCli {
         def g80:string (f.budgetLine(80))
         def g160:string (f.budgetLine(160))
         f.localBudgetOn = true
+        f.benefitOn = false
         f.rankParts()
         def l80:string (f.budgetLine(80))
         def l160:string (f.budgetLine(160))
-        f.localBudgetOn = localOn
+        def b80:string ""
+        def b160:string ""
+        f.benefitOn = true
         f.rankParts()
+        b80 = (f.budgetLine(80))
+        b160 = (f.budgetLine(160))
+        f.benefitOn = false
+        f.localBudgetOn = localOn
+        f.benefitOn = benefitOn
+        f.rankParts()
+        ; the quality ceiling: face and head budget + the rest
+        def sfb:[int]
+        def srb:[int]
+        push sfb 40
+        push srb 40
+        push sfb 80
+        push srb 40
+        push sfb 160
+        push srb 40
+        push sfb 320
+        push srb 80
+        def splitLines:[string]
+        def si:int 0
+        while (si < (array_length sfb)) {
+            push splitLines (f.splitLine((itemAt sfb si) (itemAt srb si)))
+            si = (si + 1)
+        }
+        def encS (new PNGEncoder())
+        buffer_write_file outDir (name + ".split.png") (encS.encodeQuiet((f.splitRaster(sfb srb))))
+        def resLines:[string] (f.resolutionLines())
         ; pictures from the fitter's canvas first
         def enc (new PNGEncoder())
         buffer_write_file outDir (name + ".png") (enc.encodeQuiet((f.renderRaster())))
@@ -308,6 +353,28 @@ class EvgSceneCli {
         print bl
         print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)) + " (at 40 operations " + (to_string (rig40.passed())) + "/" + (to_string (array_length rig40.checks)) + ", at 80 " + (to_string (rig80.passed())) + "/" + (to_string (array_length rig80.checks)) + ")")
         print (rig.summary())
+        def fl:int 0
+        while (fl < (array_length f.faceLog)) {
+            print ("  " + (itemAt f.faceLog fl))
+            fl = (fl + 1)
+        }
+        if ((strlen b80) > 0) {
+            print ("  budget benefit 80: " + b80)
+            print ("  budget benefit 160: " + b160)
+        }
+        si = 0
+        while (si < (array_length sfb)) {
+            print ("  ceiling face+head " + (to_string (itemAt sfb si)) + " + rest " + (to_string (itemAt srb si)) + ": " + (itemAt splitLines si))
+            si = (si + 1)
+        }
+        if ((array_length f.faceBox) == 4) {
+            print ("  face box " + (to_string (itemAt f.faceBox 0)) + "," + (to_string (itemAt f.faceBox 1)) + "," + (to_string (itemAt f.faceBox 2)) + "," + (to_string (itemAt f.faceBox 3)) + " (working px)")
+        }
+        def rl:int 0
+        while (rl < (array_length resLines)) {
+            print ("  resolution " + (itemAt resLines rl))
+            rl = (rl + 1)
+        }
         print ("  budget global 80: " + g80)
         print ("  budget local  80: " + l80)
         print ("  budget global 160: " + g160)

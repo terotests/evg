@@ -1439,6 +1439,11 @@ class EvgSceneModel {
             o.param("shineY" (0.0 - 0.4) 0.15 1)
             ; upper lid line width
             o.param("lid" 1.2 0.3 1)
+            ; shape of the opening (0 an ellipse, up to 0.9 pointed corners)
+            ; and of the pupil (0 round, 1 a vertical slit); fitted in the
+            ; face's geometry round
+            o.param("almond" 0.0 0.1 4)
+            o.param("slit" 0.0 0.12 4)
             ; rig: 1 open, 0 closed
             o.param("open" 1.0 0.0 0)
             o.part("sclera" 240 232 224)
@@ -2734,7 +2739,12 @@ class EvgSceneModel {
             EvgSceneModel.buildMuzzle(o sc)
         }
         if (t == "head") {
-            push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) (EvgSceneModel.listOf(o "s")) 16 sc))
+            def hs:[double] (EvgSceneModel.listOf(o "s"))
+            def hn:int 16
+            if ((array_length hs) > 16) {
+                hn = (array_length hs)
+            }
+            push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) (o.get("top")) (o.get("jaw")) (o.get("tilt")) hs hn sc))
         }
         if (t == "ellipse") {
             push o.parts (EvgSceneModel.loopOffsets((o.get("cx")) (o.get("cy")) (o.get("rx")) (o.get("ry")) 1.0 1.0 (o.get("tilt")) (EvgSceneModel.listOf(o "s")) 12 sc))
@@ -2949,6 +2959,93 @@ class EvgSceneModel {
             k = (k + 1)
         }
         return ((inside * 2) > n)
+    }
+
+
+    ; an eye's opening: (w cos t, h sin t g) with g = (1 - a) + a |sin t|,
+    ; pointed at the corners as a grows
+    sfn eyeG:double (si:double a:double) {
+        def asn:double si
+        if (asn < 0.0) {
+            asn = (0.0 - asn)
+        }
+        return ((1.0 - a) + (a * asn))
+    }
+
+    ; inside measure of (u, v) in the eye frame: <= 1 inside the opening
+    sfn eyeQ:double (u:double v:double w:double h:double a:double) {
+        def ww:double (EvgSceneModel.atLeastD(w 0.01))
+        def hh:double (EvgSceneModel.atLeastD(h 0.01))
+        if (a <= 0.0) {
+            return (((u * u) / (ww * ww)) + ((v * v) / (hh * hh)))
+        }
+        def c:double (u / ww)
+        if ((c >= 1.0) || (c <= (0.0 - 1.0))) {
+            return ((c * c) + 1.0)
+        }
+        def si:double (sqrt (1.0 - (c * c)))
+        def lim:double ((hh * si) * (EvgSceneModel.eyeG(si a)))
+        if (lim < 0.0001) {
+            return 2.0
+        }
+        def q:double ((v / lim) * (v / lim))
+        if (q < (c * c)) {
+            return (c * c)
+        }
+        return q
+    }
+
+    sfn eyeLoop:EvgBrushStroke (cx:double cy:double w:double h:double tilt:double a:double sc:double) {
+        def s (new EvgBrushStroke())
+        s.closed = true
+        def ca:double (cos (EvgSceneModel.rad(tilt)))
+        def sa:double (sin (EvgSceneModel.rad(tilt)))
+        def k:int 0
+        while (k < 24) {
+            def th:double (((to_double k) * 6.283185307179586) / 24.0)
+            def si:double (sin th)
+            def u:double ((cos th) * w)
+            def v:double ((si * h) * (EvgSceneModel.eyeG(si a)))
+            s.addPoint(((cx + ((u * ca) - (v * sa))) * sc) ((cy + ((u * sa) + (v * ca))) * sc))
+            k = (k + 1)
+        }
+        s.resample(1.0)
+        return s
+    }
+
+    ; pull a stroke into the eye's opening (an ellipse when a = 0)
+    sfn clampEye:void (s:EvgBrushStroke cx:double cy:double w:double h:double tilt:double a:double sc:double) {
+        if (a <= 0.0) {
+            EvgSceneModel.clampInto(s cx cy w h tilt sc)
+            return
+        }
+        def ca:double (cos (EvgSceneModel.rad(tilt)))
+        def sa:double (sin (EvgSceneModel.rad(tilt)))
+        def i:int 0
+        while (i < (array_length s.px)) {
+            def dx:double (((itemAt s.px i) / sc) - cx)
+            def dy:double (((itemAt s.py i) / sc) - cy)
+            def u:double ((dx * ca) + (dy * sa))
+            def v:double ((dy * ca) - (dx * sa))
+            if ((EvgSceneModel.eyeQ(u v w h a)) > 1.0) {
+                def lo:double 0.0
+                def hi:double 1.0
+                def it:int 0
+                while (it < 14) {
+                    def m:double ((lo + hi) * 0.5)
+                    if ((EvgSceneModel.eyeQ((u * m) (v * m) w h a)) > 1.0) {
+                        hi = m
+                    } {
+                        lo = m
+                    }
+                    it = (it + 1)
+                }
+                set s.px i ((cx + (dx * lo)) * sc)
+                set s.py i ((cy + (dy * lo)) * sc)
+            }
+            i = (i + 1)
+        }
+        s.resample(1.0)
     }
 
     sfn clampInto:void (s:EvgBrushStroke cx:double cy:double rx:double ry:double tilt:double sc:double) {
@@ -3206,19 +3303,31 @@ class EvgSceneModel {
         def iy:double (cy + ((gu * sa) + (gv * ca)))
         ; iris, pupil and shine stay inside the 12-gon of the opening (its
         ; sides lie within 0.966 of the ellipse): a closing lid covers them
-        push o.parts (EvgSceneModel.loop(cx cy w h 1.0 1.0 tilt 12 sc))
+        def al:double (EvgSceneModel.clampD((o.get("almond")) 0.0 0.9))
+        def sl:double (EvgSceneModel.clampD((o.get("slit")) 0.0 1.0))
+        if (al > 0.0) {
+            push o.parts (EvgSceneModel.eyeLoop(cx cy w h tilt al sc))
+        } {
+            push o.parts (EvgSceneModel.loop(cx cy w h 1.0 1.0 tilt 12 sc))
+        }
         def iris:EvgBrushStroke (EvgSceneModel.circle(ix iy ir sc))
-        EvgSceneModel.clampInto(iris cx cy (w * 0.95) (h * 0.95) tilt sc)
+        EvgSceneModel.clampEye(iris cx cy (w * 0.95) (h * 0.95) tilt al sc)
         push o.parts iris
         def pupil:EvgBrushStroke (EvgSceneModel.circle(ix iy pr sc))
-        EvgSceneModel.clampInto(pupil cx cy (w * 0.95) (h * 0.95) tilt sc)
+        if (sl > 0.0) {
+            ; a slit: narrower, taller, never past the iris
+            def prx:double (EvgSceneModel.atLeastD((pr * (1.0 - (0.75 * sl))) 0.15))
+            def pry:double (EvgSceneModel.minD((pr * (1.0 + (1.5 * sl))) (ir * 0.95)))
+            pupil = (EvgSceneModel.loop(ix iy prx (EvgSceneModel.atLeastD(pry prx)) 1.0 1.0 tilt 12 sc))
+        }
+        EvgSceneModel.clampEye(pupil cx cy (w * 0.95) (h * 0.95) tilt al sc)
         push o.parts pupil
         def shr:double (ir * (o.get("shine")))
         if (shr < 0.2) {
             shr = 0.2
         }
         def shine:EvgBrushStroke (EvgSceneModel.circle((ix + (ir * (o.get("shineX")))) (iy + (ir * (o.get("shineY")))) shr sc))
-        EvgSceneModel.clampInto(shine cx cy (w * 0.95) (h * 0.95) tilt sc)
+        EvgSceneModel.clampEye(shine cx cy (w * 0.95) (h * 0.95) tilt al sc)
         push o.parts shine
         ; upper lid: along the top of the opening, a little past the corners
         def lid (new EvgBrushStroke())
@@ -3226,7 +3335,7 @@ class EvgSceneModel {
         while (k <= 6) {
             def th:double (3.141592653589793 + ((((to_double k) / 6.0) * 3.141592653589793)))
             def u:double ((cos th) * (w * 1.12))
-            def v:double ((sin th) * h)
+            def v:double (((sin th) * h) * (EvgSceneModel.eyeG((sin th) al)))
             lid.addPoint(((cx + ((u * ca) - (v * sa))) * sc) ((cy + ((u * sa) + (v * ca))) * sc))
             k = (k + 1)
         }
@@ -3469,6 +3578,13 @@ class EvgSceneModel {
         push out ((mx + (nx * (up + lo))) + (tx * sl))
         push out ((my + (ny * (up + lo))) + (ty * sl))
         return out
+    }
+
+    sfn minD:double (a:double b:double) {
+        if (a < b) {
+            return a
+        }
+        return b
     }
 
     sfn atLeastD:double (v:double lo:double) {

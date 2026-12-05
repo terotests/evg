@@ -237,7 +237,7 @@ class EvgSceneRig {
         def v:double ((dy * ca) - (dx * sa))
         def rx:double (o.get("w"))
         def ry:double ((o.get("h")) * op)
-        return (((u * u) / (rx * rx)) + ((v * v) / (ry * ry)))
+        return (EvgSceneModel.eyeQ(u v rx ry (EvgSceneModel.clampD((o.get("almond")) 0.0 0.9))))
     }
 
     fn blink:void () {

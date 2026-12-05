@@ -628,7 +628,91 @@ price is total error (+0.6 to +2.9 at 80), because the cape and the torso
 lose details that cover many pixels. Operations and SVG paths stay within
 the budget (paths 113 against 114 at 80 for the full-body cat).
 
+## The face's geometry and the quality ceiling (2026-12-05)
+
+More operations for the face brought more fur detail but not a better
+face: the base shapes under the details stayed as round as the
+hypothesis. Three changes, all general:
+
+1. **A geometry round for the face** (`--faceround 0|1`, on). After the
+   main rounds and before validation and tracing, the face group's base
+   objects (head, eyes, nose, brows, mouth, the face patch) are fitted
+   again for seven sweeps with steps from twice to a quarter of the usual
+   and three times the usual reach from the hypothesis. The head's outline
+   doubles from 16 to 32 offsets first (each new point starts on the chord
+   between its neighbours, so nothing moves until fitted): cheeks, jaw and
+   chin can take their own shape. Eyes have two new shape parameters,
+   fitted only here: `almond` (0 an ellipse, up to 0.9 pointed corners;
+   iris, pupil, shine and lid follow the pointed opening, and the rig's
+   gaze and blink tests use it) and `slit` (a pupil up to a vertical slit,
+   never past the iris). No operation is added: the same primitives get
+   better shapes, so every budget gains.
+2. **Order by benefit** (`--order benefit|share`, benefit by default).
+   After base shapes and features, each detail's priority is
+   P = gain × the group's semantic weight (importance × animation
+   sensitivity) / the operation's cost (a ribbon or a surface pays a
+   quarter more for every band past the first). The next operation goes
+   where P is highest; a simple eye no longer takes a fixed share. The
+   fixed shares of the previous section stay available as `share`.
+3. **Four resolutions, reported apart** for each group: geometry (fitted
+   shape parameters and control points), appearance (painted parts,
+   colour and light parameters), rig (animation parameters and offsets)
+   and strokes (drawing operations). Tracing can weigh the face and head
+   k times (`--faceweight k`, 1 by default).
+
+New measures: face geometry error (mean difference of the luminance
+gradient, clipped at 60, between target and drawing over the face's box:
+where the edges are, not their colours), silhouette error (share of the
+figure's pixels that are paper in one of target and drawing), and the
+face is measured on a fixed box taken from the hypothesis as given, so
+runs with and without the geometry round are compared on the same pixels.
+
+The quality ceiling: separate budgets for face+head (face and ears) and
+for the rest. "ops" is what the face and head actually paint; the tracing
+does not find more.
+
+| picture | test | error | face | face geometry | silhouette % | face animation | ops face+head + rest |
+|---|---|---|---|---|---|---|---|
+| full-body cat, round | A 40+40 | 16.60 | 29.5 | 14.9 | 4.02 | 2.2 | 40 + 40 |
+| | B 80+40 | 16.54 | 29.3 | 14.9 | 4.01 | 0 | 60 + 40 |
+| | D 320+80 | 13.95 | 29.3 | 14.9 | 3.91 | 0 | 60 + 80 |
+| full-body cat, no round | A 40+40 | 16.57 | 27.8 | 14.6 | 4.04 | 4.6 | 40 + 40 |
+| | B 80+40 | 16.43 | 26.2 | 14.1 | 4.01 | 0 | 68 + 40 |
+| | D 320+80 | 13.85 | 26.2 | 14.1 | 3.91 | 0 | 68 + 80 |
+| full-body cat, round, face ×4 in tracing | B 80+40 | 16.43 | 26.2 | 13.8 | 4.04 | 1.5 | 80 + 40 |
+| | C 160+40 | 16.41 | 26.3 | 13.9 | 4.02 | 0 | 88 + 40 |
+| cat, round | A 40+40 | 18.12 | 33.2 | 12.5 | 11.37 | 5.7 | 40 + 40 |
+| | B 80+40 | 17.53 | 30.8 | 12.3 | 11.12 | 0.9 | 60 + 40 |
+| cat, no round | A 40+40 | 18.71 | 35.2 | 12.6 | 11.85 | 6.8 | 40 + 40 |
+| | B 80+40 | 17.73 | 31.3 | 12.1 | 11.68 | 0.9 | 58 + 40 |
+| dog, round | A 40+40 | 19.27 | 21.1 | 8.4 | 4.48 | 2.5 | 40 + 40 |
+| | B 80+40 | 18.97 | 20.0 | 8.3 | 4.42 | 0 | 55 + 40 |
+| dog, no round | A 40+40 | 20.22 | 25.0 | 9.2 | 5.09 | 2.6 | 40 + 40 |
+| | B 80+40 | 19.79 | 23.5 | 9.1 | 5.07 | 0 | 59 + 40 |
+
+C (160+40) equals B wherever the face saturates. With the benefit order
+and the round, the global 80 errors are: full-body cat 15.72 (was 15.06
+global, 16.74 shares), cat 18.18 (18.61 / 19.18), dog 19.36 (20.14 /
+21.84). Rig 8/8 at full detail, 40 and 80 everywhere.
+
+What it says: the budget is not the limit. Every face saturates at 55–90
+operations; giving it 160 or 320 adds nothing, because the tracer does not
+find more patches worth an operation. The geometry round helps where the
+hypothesis was off (dog: face 25.0 → 21.1, edges 9.2 → 8.4, silhouette
+5.1 → 4.5 %; head cat face 35.2 → 33.2) and on the full-body cat it
+narrows the jaw and gives the cheeks an angle, but its face pixel error
+is worse (26.2 → 29.3) because the tracing that follows explains less.
+The eyes did not take pointed corners on these pictures (almond ≤ 0.2).
+The limit is the representation of the face: a head loop with offsets,
+an elliptical face patch and fur as flat patches; what the target has
+(spiky cheek fur, a pointed chin, a muzzle that is a shape of its own)
+needs face primitives of their own, not more operations.
+
 ## Not yet
+
+- A face saturates at 55–90 operations: the tracer finds no more patches
+  worth one. Cheek fur, a pointed chin and the muzzle need face primitives
+  of their own.
 
 - The local budget's shares are static: a close-up, speech or a walk does
   not yet move operations to the face, the mouth or the legs.
