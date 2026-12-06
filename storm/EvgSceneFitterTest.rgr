@@ -49,6 +49,7 @@ class EvgSceneFitterTest {
         test.testWalkCycle(t)
         test.testLocalBudget(t)
         test.testFaceGeometry(t)
+        test.testStructuralEye(t)
         t.summary()
     }
 
@@ -78,7 +79,7 @@ class EvgSceneFitterTest {
         def sc:EvgScene (EvgScene.parse("eye e - cx=20 cy=20 w=5 h=3 iris=3 pupil=1.5 gazeX=1 gazeY=-1 tilt=10\n"))
         def e:EvgSceneObject (itemAt sc.objects 0)
         EvgSceneModel.build(e 1.0)
-        t.eqInt("five parts" (array_length e.parts) 5)
+        t.eqInt("six parts (the lower lid line is absent on the ellipse eye)" (array_length e.parts) 6)
         def ca:double (cos (EvgSceneModel.rad(10.0)))
         def sa:double (sin (EvgSceneModel.rad(10.0)))
         def worst:double 0.0
@@ -905,6 +906,45 @@ class EvgSceneFitterTest {
             return a
         }
         return b
+    }
+
+    ; the structural eye: two lids between two corners, the opening masks
+    ; the iris; shut, the lids meet; the rig passes
+    fn testStructuralEye:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=30 cy=30 rx=20 ry=16\neye e h cx=28 cy=28 w=8 h=3 iris=4 pupil=1.5 gazeX=1 slit=0.8 model=1 cornerL=0.3 cornerR=-0.4 upA=-1.2 upB=0.3 loA=0.9 wing1=0.3 wingA=35 lowW=0.5\n"))
+        sc.buildAll(4.0)
+        def e:EvgSceneObject (sc.find("e"))
+        t.eqInt("eye parts with the lower lid" (array_length e.parts) 6)
+        def iris:EvgBrushStroke (itemAt e.parts 1)
+        def worst:double 0.0
+        def k:int 0
+        def ca:double (cos (EvgSceneModel.rad((e.get("tilt")))))
+        while (k < (array_length iris.px)) {
+            def u:double (((itemAt iris.px k) / 4.0) - 28.0)
+            def v:double (((itemAt iris.py k) / 4.0) - 28.0)
+            worst = (EvgSceneFitterTest.maxD2(worst (EvgSceneModel.lidQ(e u v 1.0))))
+            k = (k + 1)
+        }
+        t.ok("iris inside the lids" (worst <= 1.0001))
+        def lv:[double] (EvgSceneModel.eyeLids(e 0.0 1.0))
+        t.ok("upper lid above the lower" ((itemAt lv 0) < (itemAt lv 1)))
+        def lc:[double] (EvgSceneModel.eyeLids(e 0.0 0.0))
+        t.ok("shut: the lids meet" ((EvgSceneFitterTest.absD(((itemAt lc 1) - (itemAt lc 0)))) < 0.001))
+        def lid:EvgBrushStroke (itemAt e.parts 4)
+        def xmax:double 0.0
+        k = 0
+        while (k < (array_length lid.px)) {
+            xmax = (EvgSceneFitterTest.maxD2(xmax (itemAt lid.px k)))
+            k = (k + 1)
+        }
+        t.ok("the wing goes past the outer corner" ((xmax / 4.0) > 36.5))
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("rig passes with the structural eye" (rig.passed()) (array_length rig.checks))
+        if ((rig.passed()) < (array_length rig.checks)) {
+            print (rig.summary())
+        }
+        def sc2:EvgScene (EvgScene.parse((sc.toText())))
+        t.ok("round trip keeps the model" (((sc2.find("e")).get("model")) > 0.5))
     }
 
     fn testWalkCycle:void (t:EvgTest) {

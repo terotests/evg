@@ -235,6 +235,9 @@ class EvgSceneRig {
         def dy:double ((y / sc) - (o.get("cy")))
         def u:double ((dx * ca) + (dy * sa))
         def v:double ((dy * ca) - (dx * sa))
+        if ((o.get("model")) > 0.5) {
+            return (EvgSceneModel.lidQ(o u v op))
+        }
         def rx:double (o.get("w"))
         def ry:double ((o.get("h")) * op)
         return (EvgSceneModel.eyeQ(u v rx ry (EvgSceneModel.clampD((o.get("almond")) 0.0 0.9))))
@@ -291,6 +294,16 @@ class EvgSceneRig {
                     li = (li + 1)
                 }
                 def slit:double ((vmax - vmin) / ((o.get("h")) * 2.0))
+                if ((o.get("model")) > 0.5) {
+                    ; the structural eye: the opening's thickness
+                    slit = 0.0
+                    def sk:int 0
+                    while (sk <= 20) {
+                        def lvs:[double] (EvgSceneModel.eyeLids(o ((((to_double sk) / 20.0) * 2.0) - 1.0) (EvgSceneModel.clampD((o.get("open")) 0.04 1.0))))
+                        slit = (EvgSceneRig.maxD2(slit (((itemAt lvs 1) - (itemAt lvs 0)) / ((o.get("h")) * 2.0))))
+                        sk = (sk + 1)
+                    }
+                }
                 c.note(slit)
                 if (slit > 0.1) {
                     c.fail((o.name + " does not close"))
@@ -920,6 +933,13 @@ class EvgSceneRig {
             ki = (ki + 1)
         }
         scene.buildAll(scene.scale)
+    }
+
+    sfn maxD2:double (a:double b:double) {
+        if (a > b) {
+            return a
+        }
+        return b
     }
 
     sfn absD:double (v:double) {

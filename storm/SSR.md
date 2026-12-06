@@ -708,7 +708,74 @@ an elliptical face patch and fur as flat patches; what the target has
 (spiky cheek fur, a pointed chin, a muzzle that is a shape of its own)
 needs face primitives of their own, not more operations.
 
+## The structural eye: a model that replaces a model (2026-12-06)
+
+The face budget test showed that more operations no longer improve the
+face: the shapes under them are the limit, the eyes first (a dominant
+upper lid over an ellipse, a flattened iris, a weak pupil). The fix is not
+another primitive on top but a second hypothesis for the whole eye that
+the optimiser may choose instead of the first:
+
+- **Model 1, the structural eye** (`model=1` on an `eye`). Two corners are
+  landmarks (`cornerL`, `cornerR`: heights in units of h). The upper and
+  the lower lid are curves of their own between them: height (`upA`,
+  `loA`), skew of the peak toward a corner (`upB`, `loB`) and roundness
+  (`upP`, `loP`, from round to flat and pointed). The opening between the
+  lids is the eye's fill and the mask: iris, pupil (round to slit) and
+  shine are their own shapes clipped into it. The upper lid line follows
+  the upper lid and continues past either corner as a wing (`wing0`,
+  `wing1` in w, angle `wingA`); a lower lid line (`lower`, width `lowW`)
+  follows the lower lid. Opening and shutting moves both lids toward a
+  line a fifth of the way up from the lower one, so a shut eye is a line
+  and nothing of iris or pupil shows; the rig's blink and gaze tests use
+  the lids as the opening. The upper lid line is now a feature (level 1),
+  ranked with sclera, iris and pupil.
+- **A contour reference** (tracing used as a geometric observation, not
+  as the drawing). In the eye's box the opening's pixels are those closer
+  to the eye's own iris colour (and its sclera colour, when that is unlike
+  the skin) than to the owner's skin colour; dark pixels are lines. Their
+  extent gives the corners, the opening's columns give the two lid
+  profiles (upper quartile for the height), dark pixels above the opening
+  give the lid line's thickness and those past the corners the wings.
+- **Competition of models.** In the face's geometry round each eye is
+  fitted three ways: as the ellipse it is, as the structural eye started
+  from the ellipse, and as the structural eye started from the contour
+  reference. The lowest error in the eye's box, plus a drawing operation
+  for the lower lid line when it is painted, wins; the whole model is
+  replaced, not only its parameters (`--eyemodel 0|1`).
+- **The eye test** (`--focus <object> --budgets 4,8,16`): one object and
+  what it owns on its own operation budget, everything else painted in
+  full; error and edge error in its box; a picture with the target, the
+  budgets and the poses (half shut, shut, gaze left, right, up) at full
+  detail and at the second budget.
+
+Results:
+
+| eye | model | eye box error at 4 / 8 / full | edges | ops used |
+|---|---|---|---|---|
+| close-up (240×160 crop, scale 2) | structural, from the contour reference | 27.7 / 27.0 / 27.0 | 6.8 | 6 |
+| | ellipse (`--eyemodel 0`) | 24.8 / 23.7 / 23.7 | 6.2 | 5 |
+| full-body cat's eye (100×70 crop) | ellipse kept (both structural candidates lost) | 26.3 / 24.9 / 24.9 | 6.5 | 5 |
+
+In the close-up the structural eye from the contour reference won the
+competition clearly (box error before tracing 3.47 M → 2.75 M, the
+ellipse refit 3.31 M), and it has the target's shape: pointed corners, the
+iris filling the opening, the slit pupil, the lid line with its wing. The
+final pixel error is still higher than the ellipse's, because with the
+ellipse the tracer adds patches under the eye that the structural eye no
+longer needs to mask. In the whole characters the structural eye replaced
+the ellipse for eye_r of the full-body cat, the cat and the dog (the cat's
+from the contour reference, box error −15 %) and the ellipse stayed for
+eye_l; totals at 80 operations did not move (15.7, 18.3, 19.3) and the rig
+passes 8/8. Every eye uses all its operations by 4–8: the budget is not
+what limits it.
+
 ## Not yet
+
+- The structural eye's contour reference reads colours; on a small eye
+  (the full-body cat's) it is not exact enough to win. The same model
+  replacement is not yet done for the mouth, the muzzle or the head's
+  silhouette.
 
 - A face saturates at 55–90 operations: the tracer finds no more patches
   worth one. Cheek fur, a pointed chin and the muzzle need face primitives

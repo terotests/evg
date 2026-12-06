@@ -112,6 +112,8 @@ class EvgSceneFitter {
     def groupW:[double]
     def headMask:[int]
     def faceRoundOn:boolean true
+    def eyeModelOn:boolean true
+    def eyesSwitched:int 0
     def faceRound:boolean false
     def faceWeight:double 1.0
     def faceLog:[string]
@@ -1013,6 +1015,14 @@ class EvgSceneFitter {
             def fk:int (itemAt o.fits k)
             if ((fk == 1) || ((fk == 2) && detail) || ((fk == 3) && material) || ((fk == 4) && faceRound)) {
                 def key:string (itemAt o.keys k)
+                if ((o.type == "eye") && (EvgSceneModel.isLidKey(key)) && ((o.get("model")) < 0.5)) {
+                    k = (k + 1)
+                    continue
+                }
+                if ((o.type == "eye") && ((key == "almond") || (key == "slit")) && ((o.get("model")) > 0.5) && (key == "almond")) {
+                    k = (k + 1)
+                    continue
+                }
                 def step:double ((itemAt o.steps k) * stepScale)
                 def v0:double (itemAt startVals (base0 + k))
                 def lim:double ((itemAt o.steps k) * reach)
@@ -3451,6 +3461,16 @@ class EvgSceneFitter {
             }
             si = (si + 1)
         }
+        if eyeModelOn {
+            i = 0
+            while (i < (array_length idx)) {
+                def eo:EvgSceneObject (itemAt scene.objects (itemAt idx i))
+                if (eo.type == "eye") {
+                    this.tryEyeModel((itemAt idx i))
+                }
+                i = (i + 1)
+            }
+        }
         faceRound = false
         this.refitColours()
         canvas.useWeights = false
@@ -3750,6 +3770,638 @@ class EvgSceneFitter {
             g2 = (g2 + 1)
         }
         return out
+    }
+
+    ; ----------------------------------------------------------------------
+    ; competing geometric hypotheses: the structural eye
+    ; ----------------------------------------------------------------------
+    ; An eye fitted as an ellipse with a lid line on top is one hypothesis.
+    ; The structural eye (model 1) is another: two lid curves between two
+    ; corner landmarks, the opening between them masking iris, pupil and
+    ; shine, a lower lid line and wings past the corners. Both start from
+    ; the fitted ellipse; the structural one also from a contour reference
+    ; read off the picture (the eye's extent, corner heights, and the top
+    ; and bottom profile of what differs from the skin around it). Each is
+    ; fitted; the model whose error, plus a drawing operation for every
+    ; extra painted part, is lowest is kept. The whole model is replaced,
+    ; not only its parameters.
+
+    fn eyeBox:[int] (o:EvgSceneObject) {
+        def cx:double (o.get("cx"))
+        def cy:double (o.get("cy"))
+        def ow:double (o.get("w"))
+        def oh:double (o.get("h"))
+        def rx:double ((ow * 1.9) + 1.0)
+        def ry:double ((oh * 3.0) + 1.0)
+        def out:[int]
+        push out (EvgSceneFitter.clampI((to_int ((cx - rx) * scale)) 0 w))
+        push out (EvgSceneFitter.clampI((to_int ((cy - ry) * scale)) 0 h))
+        push out (EvgSceneFitter.clampI((to_int ((cx + rx) * scale)) 0 w))
+        push out (EvgSceneFitter.clampI((to_int ((cy + ry) * scale)) 0 h))
+        return out
+    }
+
+    fn setLidDefaults:void (o:EvgSceneObject) {
+        o.put("model" 1.0)
+        o.put("cornerL" 0.0)
+        o.put("cornerR" 0.0)
+        o.put("upA" (0.0 - 1.0))
+        o.put("upB" 0.0)
+        o.put("upP" 0.6)
+        o.put("loA" 1.0)
+        o.put("loB" 0.0)
+        o.put("loP" 0.6)
+        o.put("lowW" 0.4)
+        o.put("wing0" 0.0)
+        o.put("wing1" 0.0)
+        o.put("wingA" 30.0)
+    }
+
+    ; The contour reference: pixels in the eye's box that differ from the
+    ; skin around it (mean of the box border), read column by column in the
+    ; eye's frame. Their extent gives the corners, their top and bottom
+    ; profile the two lids. Returns false when nothing is found.
+    fn eyeReference:boolean (o:EvgSceneObject) {
+        def b:[int] (this.eyeBox(o))
+        def x0:int (itemAt b 0)
+        def y0:int (itemAt b 1)
+        def x1:int (itemAt b 2)
+        def y1:int (itemAt b 3)
+        if (((x1 - x0) < 6) || ((y1 - y0) < 6)) {
+            return false
+        }
+        ; the skin: the box border's mean
+        def sr:double 0.0
+        def sg:double 0.0
+        def sb:double 0.0
+        def sn:double 0.0
+        def x:int x0
+        while (x < x1) {
+            def ia:int ((y0 * w) + x)
+            def ib:int (((y1 - 1) * w) + x)
+            sr = ((sr + (itemAt tr ia)) + (itemAt tr ib))
+            sg = ((sg + (itemAt tg ia)) + (itemAt tg ib))
+            sb = ((sb + (itemAt tb ia)) + (itemAt tb ib))
+            sn = (sn + 2.0)
+            x = (x + 1)
+        }
+        sr = (sr / sn)
+        sg = (sg / sn)
+        sb = (sb / sn)
+        def pr:double sr
+        def pg:double sg
+        def pb:double sb
+        def par:EvgSceneObject (scene.find(o.parent))
+        if ((par.name == o.parent) && ((array_length par.partR) > 0)) {
+            pr = (to_double (itemAt par.partR 0))
+            pg = (to_double (itemAt par.partG 0))
+            pb = (to_double (itemAt par.partB 0))
+        }
+        ; the sclera counts only when it is unlike the skin
+        def scleraOwn:boolean ((EvgSceneFitter.rgbDist((to_double (itemAt o.partR 0)) (to_double (itemAt o.partG 0)) (to_double (itemAt o.partB 0)) pr pg pb)) > 40.0)
+        def skinL:double (((sr + sg) + sb) / 3.0)
+        def darkL:double (EvgSceneFitter.minD(90.0 (skinL * 0.45)))
+        def cx:double (o.get("cx"))
+        def cy:double (o.get("cy"))
+        def ew:double (o.get("w"))
+        def eh:double (o.get("h"))
+        def ca:double (cos (EvgSceneModel.rad((o.get("tilt")))))
+        def sa:double (sin (EvgSceneModel.rad((o.get("tilt")))))
+        ; 32 bins along u in -2w..2w. The opening: pixels unlike the skin
+        ; and not dark (sclera, iris; the pupil is inside it anyway). The
+        ; lines: dark pixels (the lid line, its wing).
+        def nb:int 32
+        def top:[double]
+        def bot:[double]
+        def cnt:[int] (EvgStrokeTracer.zerosI(nb))
+        def dcnt:[int] (EvgStrokeTracer.zerosI(nb))
+        def i:int 0
+        while (i < nb) {
+            push top 1000000.0
+            push bot (0.0 - 1000000.0)
+            i = (i + 1)
+        }
+        def us:[double]
+        def vs:[double]
+        def y:int y0
+        while (y < y1) {
+            x = x0
+            while (x < x1) {
+                def k:int ((y * w) + x)
+                def lum:double ((((itemAt tr k) + (itemAt tg k)) + (itemAt tb k)) / 3.0)
+                ; the opening: closer to the eye's own sclera or iris colour
+                ; than to the skin (the owner's colour)
+                def dS:double (EvgSceneFitter.rgbDist((itemAt tr k) (itemAt tg k) (itemAt tb k) pr pg pb))
+                def dS0:double (EvgSceneFitter.rgbDist((itemAt tr k) (itemAt tg k) (itemAt tb k) (to_double (itemAt o.partR 0)) (to_double (itemAt o.partG 0)) (to_double (itemAt o.partB 0))))
+                def dS1:double (EvgSceneFitter.rgbDist((itemAt tr k) (itemAt tg k) (itemAt tb k) (to_double (itemAt o.partR 1)) (to_double (itemAt o.partG 1)) (to_double (itemAt o.partB 1))))
+                def dE:double dS1
+                if scleraOwn {
+                    dE = (EvgSceneFitter.minD(dS0 dS1))
+                }
+                def far:boolean ((lum < darkL) || ((dE < dS) && (dE < 55.0)))
+                if far {
+                    def dx:double ((((to_double x) + 0.5) / scale) - cx)
+                    def dy:double ((((to_double y) + 0.5) / scale) - cy)
+                    def u:double ((dx * ca) + (dy * sa))
+                    def v:double ((dy * ca) - (dx * sa))
+                    def bi:int (to_int ((((u / (ew * 2.0)) + 1.0) * 0.5) * (to_double nb)))
+                    if ((bi >= 0) && (bi < nb) && (v > (0.0 - (eh * 2.0))) && (v < (eh * 2.0))) {
+                        if (lum < darkL) {
+                            set dcnt bi ((itemAt dcnt bi) + 1)
+                            push us u
+                            push vs v
+                        } {
+                            set cnt bi ((itemAt cnt bi) + 1)
+                            if (v < (itemAt top bi)) {
+                                set top bi v
+                            }
+                            if (v > (itemAt bot bi)) {
+                                set bot bi v
+                            }
+                        }
+                    }
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def need:int (EvgSceneFitter.maxI(2 (to_int scale)))
+        ; the opening's extent: the longest run of bins through the middle
+        def best0:int (0 - 1)
+        def best1:int (0 - 1)
+        def b0:int 0
+        while (b0 < nb) {
+            if ((itemAt cnt b0) >= need) {
+                def b1:int b0
+                while ((b1 < (nb - 1)) && ((itemAt cnt (b1 + 1)) >= need)) {
+                    b1 = (b1 + 1)
+                }
+                if ((b1 - b0) > (best1 - best0)) {
+                    best0 = b0
+                    best1 = b1
+                }
+                b0 = b1
+            }
+            b0 = (b0 + 1)
+        }
+        if ((best1 - best0) < 4) {
+            return false
+        }
+        def lo:int best0
+        def hi:int best1
+        def binW:double ((ew * 4.0) / (to_double nb))
+        def ul:double ((0.0 - (ew * 2.0)) + ((to_double lo) * binW))
+        def ur:double ((0.0 - (ew * 2.0)) + ((to_double (hi + 1)) * binW))
+        def nw:double ((ur - ul) * 0.5)
+        def um:double ((ur + ul) * 0.5)
+        ; the opening's height: the upper quartile of the columns' spans
+        ; (a stray mark above or below does not set it)
+        def spans:[double]
+        i = lo
+        while (i <= hi) {
+            push spans ((itemAt bot i) - (itemAt top i))
+            i = (i + 1)
+        }
+        def ss:[double] (sort spans)
+        def thick:double (itemAt ss (to_int ((to_double ((array_length ss) - 1)) * 0.75)))
+        def nh:double (EvgSceneFitter.maxD((thick * 0.5) 0.5))
+        def vl:double (((itemAt top lo) + (itemAt bot lo)) * 0.5)
+        def vr:double (((itemAt top hi) + (itemAt bot hi)) * 0.5)
+        def vm:double ((vl + vr) * 0.5)
+        ; the lid line: dark pixels just above the opening, their mean
+        ; thickness; the wings: dark pixels past each corner
+        def above:double 0.0
+        def aboveN:double 0.0
+        def wingL:double 0.0
+        def wingR:double 0.0
+        def wlv:double 0.0
+        def wrv:double 0.0
+        i = 0
+        while (i < (array_length us)) {
+            def u2:double (itemAt us i)
+            def v2:double (itemAt vs i)
+            def bi2:int (to_int ((((u2 / (ew * 2.0)) + 1.0) * 0.5) * (to_double nb)))
+            if ((bi2 >= lo) && (bi2 <= hi)) {
+                if ((v2 < (itemAt top bi2)) && (v2 > ((itemAt top bi2) - (nh * 3.0)))) {
+                    above = (above + 1.0)
+                }
+            }
+            if ((u2 < ul) && ((ul - u2) > wingL) && (v2 < (vl + nh))) {
+                wingL = (ul - u2)
+                wlv = v2
+            }
+            if ((u2 > ur) && ((u2 - ur) > wingR) && (v2 < (vr + nh))) {
+                wingR = (u2 - ur)
+                wrv = v2
+            }
+            i = (i + 1)
+        }
+        def colW:double (((to_double ((hi - lo) + 1)) * binW) * scale)
+        def lidPx:double ((above / (EvgSceneFitter.maxD(colW 1.0))) / scale)
+        ; the eye's new frame: centre between the corners
+        o.put("cx" (cx + (((um * ca) - (vm * sa)))))
+        o.put("cy" (cy + (((um * sa) + (vm * ca)))))
+        o.put("w" nw)
+        o.put("h" nh)
+        o.put("cornerL" ((vl - vm) / nh))
+        o.put("cornerR" ((vr - vm) / nh))
+        def upMin:double 0.0
+        def upAt:double 0.0
+        def loMax:double 0.0
+        def loAt:double 0.0
+        i = lo
+        while (i <= hi) {
+            def s:double (((((to_double i) + 0.5) - (to_double lo)) / (to_double ((hi - lo) + 1))) * 2.0) - 1.0)
+            def lin:double ((((vl - vm) * ((1.0 - s) * 0.5)) + ((vr - vm) * ((1.0 + s) * 0.5))))
+            def tu:double (((itemAt top i) - vm) - lin)
+            def bl:double (((itemAt bot i) - vm) - lin)
+            if (tu < upMin) {
+                upMin = tu
+                upAt = s
+            }
+            if (bl > loMax) {
+                loMax = bl
+                loAt = s
+            }
+            i = (i + 1)
+        }
+        o.put("upA" (EvgSceneFitter.clampD((upMin / nh) (0.0 - 2.5) (0.0 - 0.2))))
+        o.put("upB" (EvgSceneFitter.clampD((upAt * 1.2) (0.0 - 0.8) 0.8)))
+        o.put("loA" (EvgSceneFitter.clampD((loMax / nh) 0.2 2.5)))
+        o.put("loB" (EvgSceneFitter.clampD((loAt * 1.2) (0.0 - 0.8) 0.8)))
+        o.put("iris" (EvgSceneFitter.minD((o.get("iris")) (nh * 1.4))))
+        if (lidPx > 0.3) {
+            o.put("lid" (EvgSceneFitter.clampD(lidPx 0.5 (nh * 1.2))))
+        }
+        o.put("wing0" (EvgSceneFitter.clampD((wingL / nw) 0.0 0.6)))
+        o.put("wing1" (EvgSceneFitter.clampD((wingR / nw) 0.0 0.6)))
+        if (wingR > (nw * 0.1)) {
+            o.put("wingA" ((EvgSceneFitter.clampD(((0.0 - (wrv - vr)) / wingR) 0.0 1.4)) * 57.3))
+        }
+        return true
+    }
+
+    fn eyeExtraCost:double (o:EvgSceneObject) {
+        def li:int (o.partIndex("lower"))
+        if ((li >= 0) && ((o.isHidden(li)) == false)) {
+            return ((primCost * scale) * scale)
+        }
+        return 0.0
+    }
+
+    fn tryEyeModel:void (oi:int) {
+        def o:EvgSceneObject (itemAt scene.objects oi)
+        if ((o.get("model")) > 0.5) {
+            return
+        }
+        def U:[int] (this.eyeBox(o))
+        def keep:[double]
+        def k:int 0
+        while (k < (array_length o.vals)) {
+            push keep (itemAt o.vals k)
+            k = (k + 1)
+        }
+        def keepH:[int]
+        k = 0
+        while (k < (array_length o.hidden)) {
+            push keepH (itemAt o.hidden k)
+            k = (k + 1)
+        }
+        def e0:double (this.errorOfBox(U))
+        def bestE:double e0
+        def bestVals:[double]
+        def bestC:int (0 - 1)
+        def steps:[double]
+        push steps 1.0
+        push steps 1.0
+        push steps 0.5
+        push steps 0.5
+        push steps 0.25
+        push steps 0.25
+        def wasRound:boolean faceRound
+        faceRound = true
+        def c:int 0
+        while (c < 2) {
+            k = 0
+            while (k < (array_length keep)) {
+                set o.vals k (itemAt keep k)
+                k = (k + 1)
+            }
+            this.setLidDefaults(o)
+            def ok:boolean true
+            if (c == 1) {
+                ok = (this.eyeReference(o))
+            }
+            if (ok == false) {
+                push faceLog ("  " + o.name + " candidate " + (to_string c) + ": no contour reference found")
+            }
+            if ok {
+                this.rebuild(o)
+                this.refitColours()
+                def si:int 0
+                while (si < (array_length steps)) {
+                    this.fitObject(oi (itemAt steps si))
+                    si = (si + 1)
+                }
+                this.refitColours()
+                def e:double ((this.errorOfBox(U)) + (this.eyeExtraCost(o)))
+                push faceLog ("  " + o.name + " candidate " + (to_string c) + ": error " + (EvgBrushStroke.fmt((e / (scale * scale)) 0)) + " (ellipse " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + "), w " + (EvgBrushStroke.fmt((o.get("w")) 1)) + " h " + (EvgBrushStroke.fmt((o.get("h")) 1)) + " lid " + (EvgBrushStroke.fmt((o.get("lid")) 1)) + " wings " + (EvgBrushStroke.fmt((o.get("wing0")) 2)) + "/" + (EvgBrushStroke.fmt((o.get("wing1")) 2)))
+                if (e < bestE) {
+                    bestE = e
+                    bestC = c
+                    clear bestVals
+                    k = 0
+                    while (k < (array_length o.vals)) {
+                        push bestVals (itemAt o.vals k)
+                        k = (k + 1)
+                    }
+                }
+            }
+            c = (c + 1)
+        }
+        faceRound = wasRound
+        if (bestC >= 0) {
+            k = 0
+            while (k < (array_length bestVals)) {
+                set o.vals k (itemAt bestVals k)
+                k = (k + 1)
+            }
+            eyesSwitched = (eyesSwitched + 1)
+            def from:string "the ellipse"
+            if (bestC == 1) {
+                from = "the contour reference"
+            }
+            push faceLog (o.name + ": structural eye (lids) replaces the ellipse, from " + from + ", error in its box " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + " → " + (EvgBrushStroke.fmt((bestE / (scale * scale)) 0)))
+        } {
+            k = 0
+            while (k < (array_length keep)) {
+                set o.vals k (itemAt keep k)
+                k = (k + 1)
+            }
+            push faceLog (o.name + ": ellipse eye kept over the structural eye")
+        }
+        k = 0
+        while (k < (array_length keepH)) {
+            set o.hidden k (itemAt keepH k)
+            k = (k + 1)
+        }
+        this.rebuild(o)
+        this.refitColours()
+    }
+
+    ; ----------------------------------------------------------------------
+    ; one object on its own budget (the eye test)
+    ; ----------------------------------------------------------------------
+
+    fn isUnder:boolean (o:EvgSceneObject nm:string) {
+        def a:EvgSceneObject o
+        def guard:int 0
+        while (guard < 24) {
+            if (a.name == nm) {
+                return true
+            }
+            if ((strlen a.twin) > 0) {
+                if (a.twin == nm) {
+                    return true
+                }
+            }
+            if ((strlen a.parent) == 0) {
+                return false
+            }
+            def up:EvgSceneObject (scene.find(a.parent))
+            if (up.name != a.parent) {
+                return false
+            }
+            a = up
+            guard = (guard + 1)
+        }
+        return false
+    }
+
+    ; everything else painted in full; the object nm and what it owns get
+    ; at most b drawing operations, in rank order (b < 0: all)
+    fn applyFocus:void (nm:string b:int) {
+        this.applyBudget((0 - 1))
+        if (b < 0) {
+            return
+        }
+        def ranks:[int]
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            if ((o.removed == false) && (this.isUnder(o nm))) {
+                def p:int 0
+                while (p < (array_length o.parts)) {
+                    def st:EvgBrushStroke (itemAt o.parts p)
+                    if (st.alive && (p < (array_length o.rank))) {
+                        def rk:int (itemAt o.rank p)
+                        if ((indexOf ranks rk) < 0) {
+                            push ranks rk
+                        }
+                    }
+                    p = (p + 1)
+                }
+            }
+            oi = (oi + 1)
+        }
+        def sorted:[int] (sort ranks)
+        def cut:int 1000000000
+        if (b < (array_length sorted)) {
+            cut = (itemAt sorted b)
+        }
+        oi = 0
+        while (oi < (array_length scene.objects)) {
+            def o2:EvgSceneObject (itemAt scene.objects oi)
+            if ((o2.removed == false) && (this.isUnder(o2 nm))) {
+                def p2:int 0
+                while (p2 < (array_length o2.parts)) {
+                    def st2:EvgBrushStroke (itemAt o2.parts p2)
+                    if (st2.alive && (p2 < (array_length o2.rank))) {
+                        if ((itemAt o2.rank p2) >= cut) {
+                            st2.alive = false
+                        }
+                    }
+                    p2 = (p2 + 1)
+                }
+            }
+            oi = (oi + 1)
+        }
+    }
+
+    ; operations of nm's subtree painted now
+    fn focusOps:int (nm:string) {
+        def ranks:[int]
+        def oi:int 0
+        while (oi < (array_length scene.objects)) {
+            def o:EvgSceneObject (itemAt scene.objects oi)
+            if ((o.removed == false) && (this.isUnder(o nm))) {
+                def p:int 0
+                while (p < (array_length o.parts)) {
+                    def st:EvgBrushStroke (itemAt o.parts p)
+                    if (st.alive && (p < (array_length o.rank))) {
+                        def rk:int (itemAt o.rank p)
+                        if ((indexOf ranks rk) < 0) {
+                            push ranks rk
+                        }
+                    }
+                    p = (p + 1)
+                }
+            }
+            oi = (oi + 1)
+        }
+        return (array_length ranks)
+    }
+
+    ; the box of an eye object (working px) with a margin
+    fn focusBox:[int] (nm:string) {
+        def o:EvgSceneObject (scene.find(nm))
+        if (o.type == "eye") {
+            return (this.eyeBox(o))
+        }
+        return (this.boxOf(o (to_int (4.0 * scale))))
+    }
+
+    fn boxMean:double (b:[int]) {
+        def none (new EvgStrokeCoverage())
+        def wasW:boolean canvas.useWeights
+        canvas.useWeights = false
+        def e:double (canvas.regionError((itemAt b 0) (itemAt b 1) (itemAt b 2) (itemAt b 3) (0 - 1) (0 - 1) none))
+        canvas.useWeights = wasW
+        def a:double (to_double (EvgSceneFitter.maxI((((itemAt b 2) - (itemAt b 0)) * ((itemAt b 3) - (itemAt b 1))) 1)))
+        return (e / a)
+    }
+
+    fn focusLine:string (nm:string b:int) {
+        this.applyFocus(nm b)
+        def bx:[int] (this.focusBox(nm))
+        def e:double (this.boxMean(bx))
+        def ge:double (this.edgeErrorIn(bx))
+        def n:int (this.focusOps(nm))
+        this.applyBudget((0 - 1))
+        return ("operations " + (to_string n) + ", error in the eye's box " + (EvgBrushStroke.fmt(e 2)) + ", edges " + (EvgBrushStroke.fmt(ge 2)))
+    }
+
+    fn edgeErrorIn:double (b:[int]) {
+        def x0:int (EvgSceneFitter.maxI((itemAt b 0) 1))
+        def y0:int (EvgSceneFitter.maxI((itemAt b 1) 1))
+        def x1:int (EvgSceneFitter.minI((itemAt b 2) (w - 1)))
+        def y1:int (EvgSceneFitter.minI((itemAt b 3) (h - 1)))
+        if ((x1 <= x0) || (y1 <= y0)) {
+            return 0.0
+        }
+        def none (new EvgStrokeCoverage())
+        canvas.composite((x0 - 1) (y0 - 1) (x1 + 1) (y1 + 1) (0 - 1) (0 - 1) none)
+        def sum:double 0.0
+        def n:double 0.0
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                sum = (sum + (EvgSceneFitter.absD(((EvgSceneFitter.minD((this.gradT(x y)) 60.0)) - (EvgSceneFitter.minD((this.gradO(x y)) 60.0))))))
+                n = (n + 1.0)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return (sum / (EvgSceneFitter.maxD(n 1.0)))
+    }
+
+    ; target, then the object at each budget, then poses (full detail and
+    ; at budget pb): half shut, shut, gaze left, gaze right
+    fn focusRaster:RasterBuffer (nm:string bs:[int] pb:int) {
+        def bx:[int] (this.focusBox(nm))
+        def x0:int (itemAt bx 0)
+        def y0:int (itemAt bx 1)
+        def bw:int ((itemAt bx 2) - x0)
+        def bh:int ((itemAt bx 3) - y0)
+        def gap:int 6
+        def cols:int ((array_length bs) + 2)
+        def rb (new RasterBuffer())
+        rb.createWithColor(((bw * cols) + (gap * (cols - 1))) ((bh * 3) + (gap * 2)) 255 255 255 255)
+        def o:EvgSceneObject (scene.find(nm))
+        def k:int 0
+        while (k < cols) {
+            if (k == 0) {
+                this.blitTarget(rb bx 0 0)
+            } {
+                def b:int (0 - 1)
+                if (k <= (array_length bs)) {
+                    b = (itemAt bs (k - 1))
+                }
+                this.applyFocus(nm b)
+                canvas.renderAll()
+                this.blitOut(rb bx (k * (bw + gap)) 0)
+            }
+            k = (k + 1)
+        }
+        ; poses, row 2 at full detail, row 3 at pb
+        def row:int 1
+        while (row < 3) {
+            def pose:int 0
+            while (pose < 5) {
+                def key:string "open"
+                def v:double 0.5
+                if (pose == 1) {
+                    v = 0.0
+                }
+                if (pose == 2) {
+                    key = "gazeX"
+                    v = (0.0 - 1.0)
+                }
+                if (pose == 3) {
+                    key = "gazeX"
+                    v = 1.0
+                }
+                if (pose == 4) {
+                    key = "gazeY"
+                    v = (0.0 - 1.0)
+                }
+                def keep:double (o.get(key))
+                o.put(key v)
+                this.rebuild(o)
+                if (row == 1) {
+                    this.applyFocus(nm (0 - 1))
+                } {
+                    this.applyFocus(nm pb)
+                }
+                canvas.renderAll()
+                if (pose < cols) {
+                    this.blitOut(rb bx (pose * (bw + gap)) (row * (bh + gap)))
+                }
+                o.put(key keep)
+                this.rebuild(o)
+                pose = (pose + 1)
+            }
+            row = (row + 1)
+        }
+        this.applyBudget((0 - 1))
+        return rb
+    }
+
+    fn blitTarget:void (rb:RasterBuffer bx:[int] ox:int oy:int) {
+        def y:int (itemAt bx 1)
+        while (y < (itemAt bx 3)) {
+            def x:int (itemAt bx 0)
+            while (x < (itemAt bx 2)) {
+                def i:int ((y * w) + x)
+                rb.setPixel((ox + (x - (itemAt bx 0))) (oy + (y - (itemAt bx 1))) (EvgStrokeTracer.clampByte((itemAt tr i))) (EvgStrokeTracer.clampByte((itemAt tg i))) (EvgStrokeTracer.clampByte((itemAt tb i))) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+    }
+
+    fn blitOut:void (rb:RasterBuffer bx:[int] ox:int oy:int) {
+        def y:int (itemAt bx 1)
+        while (y < (itemAt bx 3)) {
+            def x:int (itemAt bx 0)
+            while (x < (itemAt bx 2)) {
+                def i:int ((y * w) + x)
+                rb.setPixel((ox + (x - (itemAt bx 0))) (oy + (y - (itemAt bx 1))) (EvgStrokeTracer.clampByte((itemAt canvas.outR i))) (EvgStrokeTracer.clampByte((itemAt canvas.outG i))) (EvgStrokeTracer.clampByte((itemAt canvas.outB i))) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
     }
 
     ; a ribbon's rank key: level 2, the gain of all its bands together

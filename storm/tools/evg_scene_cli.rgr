@@ -97,7 +97,7 @@ class EvgSceneCli {
         print "  evg-scene <input.png|.jpg> <hypothesis.scene> <outdir> [--name n]"
         print "            [--scale 4] [--rounds 8] [--reach 4] [--budget n] [--lines 0|1] [--simplify 0|1] [--trace 0|1] [--ribbon 0|1]"
         print "            [--surface 0|1] [--validate 0|1] [--twin 0|1] [--compete 0|1] [--landmarks g] [--local 0|1]"
-        print "            [--faceround 0|1] [--faceweight k] [--order share|benefit]"
+        print "            [--faceround 0|1] [--faceweight k] [--order share|benefit] [--eyemodel 0|1] [--budgets 20,40,80,160] [--focus object]"
     }
 
     fn run:void () {
@@ -119,6 +119,9 @@ class EvgSceneCli {
         def landmarkGain:double 0.0
         def localOn:boolean true
         def faceRoundOn:boolean true
+        def eyeModelOn:boolean true
+        def budList:string "20,40,80,160"
+        def focus:string ""
         def faceWeight:double 1.0
         def benefitOn:boolean true
         def i:int 0
@@ -163,6 +166,15 @@ class EvgSceneCli {
                 }
                 if (key == "twin") {
                     twinOn = (value != "0")
+                }
+                if (key == "eyemodel") {
+                    eyeModelOn = (value != "0")
+                }
+                if (key == "focus") {
+                    focus = value
+                }
+                if (key == "budgets") {
+                    budList = value
                 }
                 if (key == "faceround") {
                     faceRoundOn = (value != "0")
@@ -231,6 +243,7 @@ class EvgSceneCli {
         f.localBudgetOn = localOn
         f.benefitOn = benefitOn
         f.faceRoundOn = faceRoundOn
+        f.eyeModelOn = eyeModelOn
         f.faceWeight = faceWeight
         f.fit()
         ; the same drawing ranked by one global order and by the semantic
@@ -284,12 +297,25 @@ class EvgSceneCli {
         buffer_write_file outDir (name + ".lod.png") (enc3.encodeQuiet((f.lodRaster(ends))))
         ; the same drawing at fixed stroke budgets
         def bud:[int]
-        push bud 20
-        push bud 40
-        push bud 80
-        push bud 160
+        def bparts:[string] (strsplit budList ",")
+        def bpi:int 0
+        while (bpi < (array_length bparts)) {
+            push bud (to_int (EvgSceneModel.num((trim (itemAt bparts bpi)))))
+            bpi = (bpi + 1)
+        }
         def enc4 (new PNGEncoder())
         buffer_write_file outDir (name + ".budgets.png") (enc4.encodeQuiet((f.lodRaster(bud))))
+        def focusLines:[string]
+        if ((strlen focus) > 0) {
+            def fi:int 0
+            while (fi < (array_length bud)) {
+                push focusLines ("  " + focus + " at " + (to_string (itemAt bud fi)) + ": " + (f.focusLine(focus (itemAt bud fi))))
+                fi = (fi + 1)
+            }
+            push focusLines ("  " + focus + " in full: " + (f.focusLine(focus (0 - 1))))
+            def encF (new PNGEncoder())
+            buffer_write_file outDir (name + ".focus.png") (encF.encodeQuiet((f.focusRaster(focus bud (itemAt bud 1)))))
+        }
         def bErr:[double] (f.budgetErrors(bud))
         def lmAll:double (f.landmarkError())
         f.applyBudget(80)
@@ -353,6 +379,11 @@ class EvgSceneCli {
         print bl
         print ("  animation tests " + (to_string (rig.passed())) + "/" + (to_string (array_length rig.checks)) + " (at 40 operations " + (to_string (rig40.passed())) + "/" + (to_string (array_length rig40.checks)) + ", at 80 " + (to_string (rig80.passed())) + "/" + (to_string (array_length rig80.checks)) + ")")
         print (rig.summary())
+        def fol:int 0
+        while (fol < (array_length focusLines)) {
+            print (itemAt focusLines fol)
+            fol = (fol + 1)
+        }
         def fl:int 0
         while (fl < (array_length f.faceLog)) {
             print ("  " + (itemAt f.faceLog fl))
