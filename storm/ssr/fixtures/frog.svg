@@ -1,0 +1,24 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 114 114" width="114" height="114">
+  <!-- synthetic test character for SSR: a frog, bold flat shapes -->
+  <rect width="114" height="114" fill="#e6f2fa"/>
+  <path d="M30,92 C24,100 18,104 14,108 L26,108 C30,104 34,100 36,96 Z" fill="#4f9a40"/>
+  <path d="M84,92 C90,100 96,104 100,108 L88,108 C84,104 80,100 78,96 Z" fill="#4f9a40"/>
+  <ellipse cx="57" cy="88" rx="33" ry="21" fill="#5cae4a"/>
+  <ellipse cx="57" cy="92" rx="20" ry="13" fill="#c9e7a4"/>
+  <ellipse cx="57" cy="60" rx="37" ry="22" fill="#6cc457"/>
+  <circle cx="37" cy="40" r="12" fill="#6cc457"/>
+  <circle cx="77" cy="40" r="12" fill="#6cc457"/>
+  <circle cx="37" cy="40" r="8" fill="#ffffff"/>
+  <circle cx="77" cy="40" r="8" fill="#ffffff"/>
+  <circle cx="38" cy="41" r="5" fill="#1d1d1d"/>
+  <circle cx="76" cy="41" r="5" fill="#1d1d1d"/>
+  <circle cx="36.4" cy="39.2" r="1.6" fill="#ffffff"/>
+  <circle cx="74.4" cy="39.2" r="1.6" fill="#ffffff"/>
+  <ellipse cx="29" cy="64" rx="5" ry="3" fill="#f29ab0" opacity="0.85"/>
+  <ellipse cx="85" cy="64" rx="5" ry="3" fill="#f29ab0" opacity="0.85"/>
+  <path d="M35,62 Q57,76 79,62 Q57,72 35,62 Z" fill="#8a2a33"/>
+  <path d="M33,61 Q57,73 81,61" stroke="#2f5a26" stroke-width="1.6" fill="none" stroke-linecap="round"/>
+  <circle cx="52" cy="47" r="2.2" fill="#4f9a40"/>
+  <circle cx="63" cy="49" r="1.6" fill="#4f9a40"/>
+  <path d="M51,53 Q53,51 55,53 M59,53 Q61,51 63,53" stroke="#2f5a26" stroke-width="1" fill="none"/>
+</svg>

@@ -1,0 +1,188 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgStrokeTracerTest.rgr — StrokeTrace (bitmap → brush strokes)
+; ==============================================================================
+;
+;   npm run storm:test   (or compile and run this file on its own)
+; ==============================================================================
+
+Import "EvgStrokeTracer.rgr"
+Import "EvgTest.rgr"
+
+class EvgStrokeTracerTest {
+
+    sfn m@(main):void () {
+        def test (new EvgStrokeTracerTest())
+        def t:EvgTest (EvgTest.forSuite("evg/stroke_tracer"))
+        test.testBrushModel(t)
+        test.testReverseSwapsTheEnds(t)
+        test.testLineIsOneStroke(t)
+        test.testCrossGoesStraightThrough(t)
+        test.testDiskIsFewFillStrokes(t)
+        test.testSectionsAndOrder(t)
+        test.testExportCarriesTheModel(t)
+        t.summary()
+    }
+
+    fn paper:ImageBuffer (w:int h:int) {
+        def img (new ImageBuffer())
+        img.init(w h)
+        return img
+    }
+
+    fn rect:void (img:ImageBuffer x0:int y0:int x1:int y1:int r:int g:int b:int) {
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                img.setPixelRGB(x y r g b)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+    }
+
+    fn quiet:EvgStrokeOptions () {
+        def o:EvgStrokeOptions (EvgStrokeOptions.defaults())
+        o.scale = 3
+        o.colorCount = 4
+        return o
+    }
+
+    fn countKind:int (tr:EvgStrokeTracer kind:string) {
+        def c:int 0
+        def i:int 0
+        while (i < (array_length tr.timeline)) {
+            def s:EvgBrushStroke (itemAt tr.timeline i)
+            if (s.kind == kind) {
+                c = (c + 1)
+            }
+            i = (i + 1)
+        }
+        return c
+    }
+
+    fn testBrushModel:void (t:EvgTest) {
+        def s (new EvgBrushStroke())
+        s.addPoint(0.0 0.0)
+        s.addPoint(100.0 0.0)
+        s.resample(1.0)
+        s.maxWidth = 10.0
+        s.startWidth = 0.2
+        s.attack = 0.2
+        s.endWidth = 0.1
+        s.release = 0.4
+        t.near("starts thin" (s.widthAt(0.0)) 2.0)
+        t.near("full width in the middle" (s.widthAt(0.5)) 10.0)
+        t.near("ends at the end width" (s.widthAt(1.0)) 1.0)
+        t.ok("grows through the attack" ((s.widthAt(0.1)) > (s.widthAt(0.05))))
+        t.ok("fades through the release" ((s.widthAt(0.8)) < (s.widthAt(0.7))))
+        t.eqStr("thin start" (s.startKind()) "thin")
+        t.eqStr("slow end" (s.endKind()) "slow")
+        s.startWidth = 0.7
+        s.release = 0.1
+        t.eqStr("round start" (s.startKind()) "round")
+        t.eqStr("abrupt end" (s.endKind()) "abrupt")
+        t.near("length of a straight stroke" s.length 100.0)
+    }
+
+    fn testReverseSwapsTheEnds:void (t:EvgTest) {
+        def s (new EvgBrushStroke())
+        s.addPoint(0.0 0.0)
+        s.addPoint(50.0 10.0)
+        s.addPoint(100.0 0.0)
+        s.resample(1.0)
+        s.maxWidth = 8.0
+        s.startWidth = 0.2
+        s.attack = 0.1
+        s.endWidth = 0.6
+        s.release = 0.3
+        def w0:double (s.widthAt(0.05))
+        s.reverse()
+        t.near("reversed start" (s.startX()) 100.0)
+        t.near("profile follows the path" (s.widthAt(0.95)) w0)
+    }
+
+    ; A dark bar on paper: one ink stroke along it, about as wide as the bar.
+    fn testLineIsOneStroke:void (t:EvgTest) {
+        def img:ImageBuffer (this.paper(60 30))
+        this.rect(img 8 14 52 17 20 20 20)
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img (this.quiet())))
+        tr.trace()
+        t.eqInt("one ink stroke" (this.countKind(tr "ink")) 1)
+        def s:EvgBrushStroke (itemAt tr.timeline 0)
+        def len:double (s.length / tr.scale)
+        t.ok("runs the length of the bar" ((len > 36.0) && (len < 48.0)))
+        def wd:double (s.maxWidth / tr.scale)
+        t.ok("as wide as the bar" ((wd > 2.0) && (wd < 4.5)))
+        t.ok("starts thin or round, not square" (s.startWidth < 1.0))
+        t.ok("close to the target" ((tr.meanError(tr.finalError)) < 12.0))
+    }
+
+    ; Two bars crossing: the junction pairs the straight continuations, so
+    ; two strokes, not four.
+    fn testCrossGoesStraightThrough:void (t:EvgTest) {
+        def img:ImageBuffer (this.paper(60 60))
+        this.rect(img 8 29 52 32 20 20 20)
+        this.rect(img 29 8 32 52 20 20 20)
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img (this.quiet())))
+        tr.trace()
+        t.eqInt("two ink strokes" (this.countKind(tr "ink")) 2)
+    }
+
+    ; A flat coloured disk is a few fill strokes, not dozens.
+    fn testDiskIsFewFillStrokes:void (t:EvgTest) {
+        def img:ImageBuffer (this.paper(50 50))
+        def y:int 0
+        while (y < 50) {
+            def x:int 0
+            while (x < 50) {
+                def dx:int (x - 25)
+                def dy:int (y - 25)
+                if (((dx * dx) + (dy * dy)) <= 144) {
+                    img.setPixelRGB(x y 220 150 60)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img (this.quiet())))
+        tr.trace()
+        def fills:int (this.countKind(tr "fill"))
+        t.ok("some fill strokes" (fills >= 1))
+        t.ok("few fill strokes" (fills <= 12))
+        t.eqInt("no ink" (this.countKind(tr "ink")) 0)
+        t.ok("close to the target" ((tr.meanError(tr.finalError)) < 10.0))
+    }
+
+    fn testSectionsAndOrder:void (t:EvgTest) {
+        def img:ImageBuffer (this.paper(60 40))
+        this.rect(img 5 10 25 13 20 20 20)
+        this.rect(img 35 25 55 28 20 20 20)
+        def o:EvgStrokeOptions (this.quiet())
+        push o.sections (EvgStrokeSection.create("left" 0.0 0.0 30.0 40.0))
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img o))
+        tr.trace()
+        t.eqInt("two strokes" (array_length tr.timeline) 2)
+        def a:EvgBrushStroke (itemAt tr.timeline 0)
+        def b:EvgBrushStroke (itemAt tr.timeline 1)
+        t.eqStr("named section first" a.section "left")
+        t.eqStr("the rest after" b.section "muu")
+        t.eqStr("ids follow the order" a.id "stroke_001")
+    }
+
+    fn testExportCarriesTheModel:void (t:EvgTest) {
+        def img:ImageBuffer (this.paper(40 30))
+        this.rect(img 6 13 34 16 20 20 20)
+        def tr:EvgStrokeTracer (EvgStrokeTracer.fromImageBuffer(img (this.quiet())))
+        tr.trace()
+        def js:string (tr.toJson("bar"))
+        t.ok("json has a width profile" ((indexOf js "\"widthProfile\"") > 0))
+        t.ok("json has the taper words" ((indexOf js "\"taper\"") > 0))
+        t.ok("json path is a curve" ((indexOf js "\"path\": \"M") > 0))
+        def svg:string (tr.toSvg(true 1.0))
+        t.ok("svg animates" ((indexOf svg "<animate") > 0))
+        t.ok("svg has the stroke" ((indexOf svg "id=\"stroke_001\"") > 0))
+    }
+}

@@ -1,0 +1,12 @@
+# Bird in profile: the hypothesis, written by eye. Legs, tail, wing and beak
+# are structural strokes (spine types), the cheek and belly ellipses.
+limb    leg_l   -      pts=60,90;57,104 wl=1.1,1.1 wr=1.1,1.1 tipRound=0.9 rootRound=0.9 color=#e08a2a
+limb    leg_r   -      pts=68,90;70,104 wl=1.1,1.1 wr=1.1,1.1 tipRound=0.9 rootRound=0.9 color=#e08a2a
+tail    tail    -      pts=40,77;24,85;10,91 wl=4,4,3 wr=5,5,3 tipRound=0.3 rootRound=0.5 color=#234f8a
+ellipse body    -      cx=60 cy=70 rx=29 ry=22 tilt=-12 color=#3d7cc9
+ellipse belly   body   cx=67 cy=79 rx=16 ry=10 tilt=-12 color=#d4e6f6
+wing    wing    body   pts=43,62;60,66;79,73 wl=3,6,2 wr=3,6,2 tipRound=0.3 rootRound=0.5 color=#1f4c86
+beak    beak    -      pts=94,43.5;108,44 wl=5,0.5 wr=5,0.5 tipRound=0.1 rootRound=0.3 color=#f2a33a
+head    head    -      cx=79 cy=41 rx=16 ry=16 color=#3d7cc9
+ellipse cheek   head   cx=88 cy=48 rx=3.5 ry=2.5 color=#e8a0b0
+eye     eye     head   cx=85 cy=37 w=4 h=4 iris=2.8 pupil=2.2 gazeX=0.2

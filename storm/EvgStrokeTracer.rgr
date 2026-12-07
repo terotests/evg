@@ -1,0 +1,3371 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgStrokeTracer.rgr — StrokeTrace: a bitmap as a small set of brush strokes
+; ==============================================================================
+;
+; EvgBitmapTracer answers "what does the picture look like" with filled
+; outlines. This tracer answers "how could it be painted": an ordered list of
+; brush strokes, each a centreline and a brush-model width, as few as will
+; still reproduce the picture.
+;
+;   1. upscale       work at source * scale, so a 1 px line has a width to
+;                    measure
+;   2. posterize     EvgBitmapTracer.posterize: palette, labels, background
+;   3. ink           dark linework: darker than its surroundings, or simply
+;                    dark. Medial axis = Zhang-Suen skeleton + Euclidean
+;                    distance transform (the brush radius at each point)
+;   4. stroke graph  skeleton → nodes (ends, junctions) and edges; short spurs
+;                    pruned; at each junction the edges that continue each
+;                    other most straightly are paired, and paired edges are
+;                    one stroke. A sharp turn lifts the brush.
+;   5. brush fit     centreline smoothed, simplified (Douglas-Peucker) and
+;                    written as Catmull-Rom Béziers; the measured width is
+;                    fitted with the brush model (thin or round start, slow or
+;                    abrupt end — EvgStrokeTypes.rgr)
+;   6. fills         per colour, largest first: a greedy set cover. Candidate
+;                    strokes are hatches at several widths and angles that fit
+;                    inside the colour plus whatever is painted over it later
+;                    (smaller colours, ink) nearby; the stroke that covers the
+;                    most still-uncovered pixels is taken until the colour is
+;                    covered or no stroke earns its cost.
+;   7. render and    every stroke rasterised (EvgStrokeCanvas), the picture
+;      compare       compared with the target; a stroke whose removal costs
+;                    less error than strokeCost is removed, ink widths are
+;                    nudged where that lowers the error. Repeated.
+;   8. order         ink first in time (it lies above the wash in z), then the
+;                    colours largest first; within a group by section, then
+;                    nearest-next so the brush travels little in the air.
+;
+; Cost reported (the design's C = aN + bL + cU + dE + eR + fK):
+;   N strokes, L brush path length, U pen-up travel, E mean colour error,
+;   K colour changes. R (overpaint) is bounded by construction instead.
+; ==============================================================================
+
+Import "EvgStrokeTypes.rgr"
+Import "EvgStrokeCanvas.rgr"
+Import "EvgBitmapTracer.rgr"
+Import "pkg:image/ImageBuffer.rgr"
+Import "pkg:image/RasterBuffer.rgr"
+
+class EvgSkelEdge {
+    def xs:[double]
+    def ys:[double]
+    def rs:[double]
+    def pix:[int]
+    def a:int 0
+    def b:int 0
+    def alive:boolean true
+
+    Constructor () {
+        def x:[double]
+        xs = x
+        def y:[double]
+        ys = y
+        def r:[double]
+        rs = r
+        def p:[int]
+        pix = p
+    }
+
+    fn len:int () {
+        return (array_length xs)
+    }
+}
+
+class EvgFillCandidate {
+    def x0:double 0.0
+    def y0:double 0.0
+    def x1:double 0.0
+    def y1:double 0.0
+    def width:double 1.0
+    def gain:double 0.0
+    def alive:boolean true
+
+    Constructor () {
+    }
+}
+
+class EvgStrokeTracer {
+    def options:EvgStrokeOptions
+    def srcW:int 0
+    def srcH:int 0
+    def w:int 0
+    def h:int 0
+    def scale:double 4.0
+    ; output mapping: output = working / scale + offset
+    def offsetX:double 0.0
+    def offsetY:double 0.0
+    def pr:[double]
+    def pg:[double]
+    def pb:[double]
+    def lum:[double]
+    def bgMask:[int]
+    def bgR:double 255.0
+    def bgG:double 255.0
+    def bgB:double 255.0
+    def labels:[int]
+    def palR:[int]
+    def palG:[int]
+    def palB:[int]
+    def ink:[int]
+    def inkDist:[double]
+    def skel:[int]
+    ; the skeleton and distance field graphChains is working on
+    def gSkel:[int]
+    def gDist:[double]
+    ; light holes inside ink, painted over the ink last (closeHoles)
+    def hole:[int]
+    def highlights:[EvgBrushStroke]
+    def highlightCount:int 0
+    ; non-ink pixels whose colour belongs to the linework (fillStrokes)
+    def inkLabel:[int]
+    ; integral image of bgMask
+    def bgInteg:[double]
+    ; the antialiased rim next to the paper: neither colour, so no stroke is
+    ; asked to match it
+    def bgEdge:[int]
+    ; the fills painted so far (fillLayer), working resolution
+    def curR:[double]
+    def curG:[double]
+    def curB:[double]
+    ; z-ordered (fills by layer, then ink)
+    def strokes:[EvgBrushStroke]
+    ; time-ordered
+    def timeline:[EvgBrushStroke]
+    def canvas:EvgStrokeCanvas
+    def layerCount:int 0
+    def inkCount:int 0
+    def fillCount:int 0
+    def initialStrokes:int 0
+    def initialError:double 0.0
+    def finalError:double 0.0
+    def removedByOptimizer:int 0
+    def widenedByOptimizer:int 0
+    def notes:[string]
+
+    Constructor () {
+        options = (EvgStrokeOptions.defaults())
+        def a:[double]
+        pr = a
+        def b:[double]
+        pg = b
+        def c:[double]
+        pb = c
+        def d:[double]
+        lum = d
+        def e:[int]
+        bgMask = e
+        def f:[int]
+        labels = f
+        def g1:[int]
+        palR = g1
+        def g2:[int]
+        palG = g2
+        def g3:[int]
+        palB = g3
+        def i1:[int]
+        ink = i1
+        def i2:[double]
+        inkDist = i2
+        def i3:[int]
+        skel = i3
+        def i4:[int]
+        inkLabel = i4
+        def h1:[int]
+        hole = h1
+        def h2:[EvgBrushStroke]
+        highlights = h2
+        def c0:[double]
+        bgInteg = c0
+        def c00:[int]
+        bgEdge = c00
+        def c1:[double]
+        curR = c1
+        def c2:[double]
+        curG = c2
+        def c3:[double]
+        curB = c3
+        def i5:[int]
+        gSkel = i5
+        def i6:[double]
+        gDist = i6
+        def s1:[EvgBrushStroke]
+        strokes = s1
+        def s2:[EvgBrushStroke]
+        timeline = s2
+        canvas = (new EvgStrokeCanvas())
+        def n1:[string]
+        notes = n1
+    }
+
+    ; ----------------------------------------------------------------------
+    ; input
+    ; ----------------------------------------------------------------------
+
+    ; Bilinear upscale with pixel centres aligned (x+0.5)/scale - 0.5.
+    sfn fromImageBuffer:EvgStrokeTracer (img:ImageBuffer opts:EvgStrokeOptions) {
+        def t (new EvgStrokeTracer())
+        t.options = opts
+        def sc:int opts.scale
+        if (sc < 1) {
+            sc = 1
+        }
+        t.scale = (to_double sc)
+        t.srcW = img.width
+        t.srcH = img.height
+        t.w = (img.width * sc)
+        t.h = (img.height * sc)
+        def sr:[double]
+        def sg:[double]
+        def sb:[double]
+        def y:int 0
+        while (y < img.height) {
+            def x:int 0
+            while (x < img.width) {
+                def c:Color (img.getPixel(x y))
+                ; transparent → white paper
+                def a:double ((to_double c.a) / 255.0)
+                push sr (((to_double c.r) * a) + (255.0 * (1.0 - a)))
+                push sg (((to_double c.g) * a) + (255.0 * (1.0 - a)))
+                push sb (((to_double c.b) * a) + (255.0 * (1.0 - a)))
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def fs:double (to_double sc)
+        def yy:int 0
+        while (yy < t.h) {
+            def fy:double ((((to_double yy) + 0.5) / fs) - 0.5)
+            if (fy < 0.0) {
+                fy = 0.0
+            }
+            def y0:int (floor fy)
+            if (y0 > (img.height - 1)) {
+                y0 = (img.height - 1)
+            }
+            def y1:int (y0 + 1)
+            if (y1 > (img.height - 1)) {
+                y1 = (img.height - 1)
+            }
+            def wy:double (fy - (to_double y0))
+            def xx:int 0
+            while (xx < t.w) {
+                def fx:double ((((to_double xx) + 0.5) / fs) - 0.5)
+                if (fx < 0.0) {
+                    fx = 0.0
+                }
+                def x0:int (floor fx)
+                if (x0 > (img.width - 1)) {
+                    x0 = (img.width - 1)
+                }
+                def x1:int (x0 + 1)
+                if (x1 > (img.width - 1)) {
+                    x1 = (img.width - 1)
+                }
+                def wx:double (fx - (to_double x0))
+                def i00:int ((y0 * img.width) + x0)
+                def i01:int ((y0 * img.width) + x1)
+                def i10:int ((y1 * img.width) + x0)
+                def i11:int ((y1 * img.width) + x1)
+                push t.pr (EvgStrokeTracer.bilerp((itemAt sr i00) (itemAt sr i01) (itemAt sr i10) (itemAt sr i11) wx wy))
+                push t.pg (EvgStrokeTracer.bilerp((itemAt sg i00) (itemAt sg i01) (itemAt sg i10) (itemAt sg i11) wx wy))
+                push t.pb (EvgStrokeTracer.bilerp((itemAt sb i00) (itemAt sb i01) (itemAt sb i10) (itemAt sb i11) wx wy))
+                xx = (xx + 1)
+            }
+            yy = (yy + 1)
+        }
+        return t
+    }
+
+    sfn bilerp:double (a:double b:double c:double d:double wx:double wy:double) {
+        def top:double ((a * (1.0 - wx)) + (b * wx))
+        def bot:double ((c * (1.0 - wx)) + (d * wx))
+        return ((top * (1.0 - wy)) + (bot * wy))
+    }
+
+    sfn zerosI:[int] (n:int) {
+        def out:[int]
+        def i:int 0
+        while (i < n) {
+            push out 0
+            i = (i + 1)
+        }
+        return out
+    }
+
+    sfn zerosD:[double] (n:int) {
+        def out:[double]
+        def i:int 0
+        while (i < n) {
+            push out 0.0
+            i = (i + 1)
+        }
+        return out
+    }
+
+    sfn clampByte:int (v:double) {
+        if (v < 0.0) {
+            return 0
+        }
+        if (v > 255.0) {
+            return 255
+        }
+        return (to_int (v + 0.5))
+    }
+
+    fn note:void (s:string) {
+        push notes s
+    }
+
+    ; ----------------------------------------------------------------------
+    ; the pipeline
+    ; ----------------------------------------------------------------------
+
+    fn trace:void () {
+        this.posterize()
+        this.findInk()
+        this.inkStrokes()
+        this.fillStrokes()
+        this.buildCanvas()
+        initialStrokes = (array_length strokes)
+        initialError = (canvas.totalError())
+        def round:int 0
+        while (round < options.optimizeRounds) {
+            this.pruneStrokes()
+            this.tuneInkWidths()
+            round = (round + 1)
+        }
+        this.dropDead()
+        finalError = (canvas.totalError())
+        this.assignSections()
+        this.orderStrokes()
+    }
+
+    ; ----------------------------------------------------------------------
+    ; 2. posterize (the bitmap tracer's palette)
+    ; ----------------------------------------------------------------------
+
+    fn posterize:void () {
+        def img (new ImageBuffer())
+        img.initClear(w h)
+        def i:int 0
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                img.setPixelRGBA(x y (EvgStrokeTracer.clampByte((itemAt pr i))) (EvgStrokeTracer.clampByte((itemAt pg i))) (EvgStrokeTracer.clampByte((itemAt pb i))) 255)
+                i = (i + 1)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def topts:EvgTraceOptions (EvgTraceOptions.defaults())
+        topts.colorCount = options.colorCount
+        topts.paletteBias = options.paletteBias
+        topts.bgMode = options.bgMode
+        topts.smooth = 1
+        topts.minRegion = (to_int (4.0 * (scale * scale)))
+        def tr:EvgBitmapTracer (EvgBitmapTracer.fromImageBuffer(img topts))
+        def k:int (tr.posterize(palR palG palB))
+        def n:int (w * h)
+        labels = tr.labels
+        if ((array_length labels) != n) {
+            labels = (EvgStrokeTracer.zerosI(n))
+            i = 0
+            while (i < n) {
+                set labels i (0 - 1)
+                i = (i + 1)
+            }
+        }
+        bgMask = (EvgStrokeTracer.zerosI(n))
+        def sumR:double 0.0
+        def sumG:double 0.0
+        def sumB:double 0.0
+        def cnt:double 0.0
+        def haveBg:boolean ((array_length tr.bgMask) == n)
+        i = 0
+        while (i < n) {
+            def isBg:boolean false
+            if haveBg {
+                isBg = ((itemAt tr.bgMask i) != 0)
+            }
+            if ((itemAt labels i) < 0) {
+                isBg = true
+            }
+            if isBg {
+                set bgMask i 1
+                sumR = (sumR + (itemAt pr i))
+                sumG = (sumG + (itemAt pg i))
+                sumB = (sumB + (itemAt pb i))
+                cnt = (cnt + 1.0)
+            }
+            i = (i + 1)
+        }
+        if (cnt > 0.0) {
+            bgR = (sumR / cnt)
+            bgG = (sumG / cnt)
+            bgB = (sumB / cnt)
+        }
+        this.note(("palette " + (to_string k) + " colours, background " + (EvgBrushStroke.hexOf((to_int bgR) (to_int bgG) (to_int bgB)))))
+    }
+
+    ; ----------------------------------------------------------------------
+    ; 3. ink
+    ; ----------------------------------------------------------------------
+
+    fn findInk:void () {
+        def n:int (w * h)
+        clear lum
+        def i:int 0
+        while (i < n) {
+            push lum ((((itemAt pr i) * 0.299) + ((itemAt pg i) * 0.587)) + ((itemAt pb i) * 0.114))
+            i = (i + 1)
+        }
+        ; integral image of luma for the local mean
+        def W1:int (w + 1)
+        def integ:[double] (EvgStrokeTracer.zerosD((W1 * (h + 1))))
+        def y:int 0
+        while (y < h) {
+            def rowSum:double 0.0
+            def x:int 0
+            while (x < w) {
+                rowSum = (rowSum + (itemAt lum ((y * w) + x)))
+                set integ (((y + 1) * W1) + (x + 1)) ((itemAt integ ((y * W1) + (x + 1))) + rowSum)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def rad:int (to_int ((options.inkRadius * scale) + 0.5))
+        ink = (EvgStrokeTracer.zerosI(n))
+        def dark:double (to_double options.inkDark)
+        def maxL:double (to_double options.inkMax)
+        def contrast:double (to_double options.inkContrast)
+        y = 0
+        while (y < h) {
+            def ya:int (y - rad)
+            if (ya < 0) {
+                ya = 0
+            }
+            def yb:int ((y + rad) + 1)
+            if (yb > h) {
+                yb = h
+            }
+            def x:int 0
+            while (x < w) {
+                def xa:int (x - rad)
+                if (xa < 0) {
+                    xa = 0
+                }
+                def xb:int ((x + rad) + 1)
+                if (xb > w) {
+                    xb = w
+                }
+                def area:double (to_double ((yb - ya) * (xb - xa)))
+                def s:double ((((itemAt integ ((yb * W1) + xb)) - (itemAt integ ((ya * W1) + xb))) - (itemAt integ ((yb * W1) + xa))) + (itemAt integ ((ya * W1) + xa)))
+                def mean:double (s / area)
+                def idx:int ((y * w) + x)
+                def L:double (itemAt lum idx)
+                def on:boolean false
+                if (L < dark) {
+                    on = true
+                }
+                if ((L < maxL) && (L < (mean - contrast))) {
+                    on = true
+                }
+                if ((itemAt bgMask idx) != 0) {
+                    on = false
+                }
+                if on {
+                    set ink idx 1
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        this.removeSmall(ink (to_int ((options.inkMinArea * scale) * scale)))
+        this.closeHoles()
+        def cnt:int 0
+        i = 0
+        while (i < n) {
+            cnt = (cnt + (itemAt ink i))
+            i = (i + 1)
+        }
+        this.note(("ink " + (to_string cnt) + " working px"))
+    }
+
+    ; Small light holes inside ink (the shine on a nose, the catchlight in an
+    ; eye) are closed: the ink becomes one solid shape, drawn as such, and the
+    ; hole is painted on top of it afterwards as a highlight.
+    fn closeHoles:void () {
+        def n:int (w * h)
+        hole = (EvgStrokeTracer.zerosI(n))
+        def maxPx:int (to_int ((options.holeMaxArea * scale) * scale))
+        ; morphological closing of the ink (radius holeGap source px), so a
+        ; highlight that touches the rim still counts as enclosed
+        def rad:double (options.holeGap * scale)
+        def toInk:[double] (this.edt((EvgStrokeTracer.inverted(ink))))
+        def dil:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        while (i < n) {
+            if (((itemAt ink i) != 0) || ((itemAt toInk i) <= rad)) {
+                set dil i 1
+            }
+            i = (i + 1)
+        }
+        def inD:[double] (this.edt(dil))
+        def closed:[int] (EvgStrokeTracer.zerosI(n))
+        i = 0
+        while (i < n) {
+            if (((itemAt ink i) != 0) || ((itemAt inD i) > rad)) {
+                set closed i 1
+            }
+            i = (i + 1)
+        }
+        def seen:[int] (EvgStrokeTracer.zerosI(n))
+        i = 0
+        while (i < n) {
+            if (((itemAt closed i) == 0) && ((itemAt seen i) == 0)) {
+                def comp:[int]
+                def stack:[int]
+                def open:boolean false
+                push stack i
+                set seen i 1
+                while ((array_length stack) > 0) {
+                    def p:int (itemAt stack ((array_length stack) - 1))
+                    removeLast stack
+                    if ((array_length comp) <= maxPx) {
+                        push comp p
+                    }
+                    if ((itemAt bgMask p) != 0) {
+                        open = true
+                    }
+                    def px:int (p - ((idiv p w) * w))
+                    def py:int (idiv p w)
+                    if ((px == 0) || (py == 0) || (px == (w - 1)) || (py == (h - 1))) {
+                        open = true
+                    }
+                    def k:int 0
+                    while (k < 4) {
+                        def qx:int px
+                        def qy:int py
+                        if (k == 0) {
+                            qx = (px + 1)
+                        }
+                        if (k == 1) {
+                            qx = (px - 1)
+                        }
+                        if (k == 2) {
+                            qy = (py + 1)
+                        }
+                        if (k == 3) {
+                            qy = (py - 1)
+                        }
+                        if ((qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                            def q:int ((qy * w) + qx)
+                            if (((itemAt closed q) == 0) && ((itemAt seen q) == 0)) {
+                                set seen q 1
+                                push stack q
+                            }
+                        }
+                        k = (k + 1)
+                    }
+                }
+                if ((open == false) && ((array_length comp) <= maxPx)) {
+                    def j:int 0
+                    while (j < (array_length comp)) {
+                        set hole (itemAt comp j) 1
+                        j = (j + 1)
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+        ; the closing's own pixels next to a hole belong to the highlight;
+        ; elsewhere they bridge gaps in the linework
+        def toHole:[double] (this.edt((EvgStrokeTracer.inverted(hole))))
+        i = 0
+        while (i < n) {
+            if (((itemAt closed i) != 0) && ((itemAt ink i) == 0)) {
+                if (((itemAt toHole i) <= (rad + 1.0)) && ((itemAt lum i) > 45.0)) {
+                    set hole i 1
+                }
+            }
+            i = (i + 1)
+        }
+        i = 0
+        while (i < n) {
+            if (((itemAt closed i) != 0) || ((itemAt hole i) != 0)) {
+                set ink i 1
+            }
+            i = (i + 1)
+        }
+    }
+
+    ; Clear 8-connected components of `mask` smaller than minPx.
+    fn removeSmall:void (mask:[int] minPx:int) {
+        def n:int (w * h)
+        def seen:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        while (i < n) {
+            if (((itemAt mask i) != 0) && ((itemAt seen i) == 0)) {
+                def comp:[int]
+                def stack:[int]
+                push stack i
+                set seen i 1
+                while ((array_length stack) > 0) {
+                    def p:int (itemAt stack ((array_length stack) - 1))
+                    removeLast stack
+                    push comp p
+                    def px:int (p - ((idiv p w) * w))
+                    def py:int (idiv p w)
+                    def dy:int (0 - 1)
+                    while (dy <= 1) {
+                        def dx:int (0 - 1)
+                        while (dx <= 1) {
+                            def qx:int (px + dx)
+                            def qy:int (py + dy)
+                            if ((qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                                def q:int ((qy * w) + qx)
+                                if (((itemAt mask q) != 0) && ((itemAt seen q) == 0)) {
+                                    set seen q 1
+                                    push stack q
+                                }
+                            }
+                            dx = (dx + 1)
+                        }
+                        dy = (dy + 1)
+                    }
+                }
+                if ((array_length comp) < minPx) {
+                    def k:int 0
+                    while (k < (array_length comp)) {
+                        set mask (itemAt comp k) 0
+                        k = (k + 1)
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; distance transform (Felzenszwalb & Huttenlocher), distance from each
+    ; inside pixel to the nearest outside pixel centre; 0 outside.
+    ; ----------------------------------------------------------------------
+
+    fn edt:[double] (mask:[int]) {
+        def n:int (w * h)
+        def big:double 1000000000000.0
+        def f:[double] (EvgStrokeTracer.zerosD(n))
+        def i:int 0
+        while (i < n) {
+            if ((itemAt mask i) != 0) {
+                set f i big
+            }
+            i = (i + 1)
+        }
+        def m:int w
+        if (h > m) {
+            m = h
+        }
+        def line:[double] (EvgStrokeTracer.zerosD(m))
+        def outL:[double] (EvgStrokeTracer.zerosD(m))
+        def v:[int] (EvgStrokeTracer.zerosI(m))
+        def z:[double] (EvgStrokeTracer.zerosD((m + 1)))
+        ; columns
+        def x:int 0
+        while (x < w) {
+            def y:int 0
+            while (y < h) {
+                set line y (itemAt f ((y * w) + x))
+                y = (y + 1)
+            }
+            EvgStrokeTracer.edt1d(line h outL v z)
+            y = 0
+            while (y < h) {
+                set f ((y * w) + x) (itemAt outL y)
+                y = (y + 1)
+            }
+            x = (x + 1)
+        }
+        ; rows
+        def yy:int 0
+        while (yy < h) {
+            def xx:int 0
+            while (xx < w) {
+                set line xx (itemAt f ((yy * w) + xx))
+                xx = (xx + 1)
+            }
+            EvgStrokeTracer.edt1d(line w outL v z)
+            xx = 0
+            while (xx < w) {
+                set f ((yy * w) + xx) (itemAt outL xx)
+                xx = (xx + 1)
+            }
+            yy = (yy + 1)
+        }
+        i = 0
+        while (i < n) {
+            set f i (sqrt (itemAt f i))
+            i = (i + 1)
+        }
+        return f
+    }
+
+    sfn edt1d:void (f:[double] n:int d:[double] v:[int] z:[double]) {
+        def big:double 1000000000000000000000.0
+        def k:int 0
+        set v 0 0
+        set z 0 (0.0 - big)
+        set z 1 big
+        def q:int 1
+        while (q < n) {
+            def fq:double ((itemAt f q) + (to_double (q * q)))
+            def vk:int (itemAt v k)
+            def s:double ((fq - ((itemAt f vk) + (to_double (vk * vk)))) / (to_double ((2 * q) - (2 * vk))))
+            while ((s <= (itemAt z k)) && (k > 0)) {
+                k = (k - 1)
+                vk = (itemAt v k)
+                s = ((fq - ((itemAt f vk) + (to_double (vk * vk)))) / (to_double ((2 * q) - (2 * vk))))
+            }
+            if ((k == 0) && (s <= (itemAt z 0))) {
+                ; replace the first parabola
+                set v 0 q
+                set z 0 (0.0 - big)
+                set z 1 big
+            } {
+                k = (k + 1)
+                set v k q
+                set z k s
+                set z (k + 1) big
+            }
+            q = (q + 1)
+        }
+        k = 0
+        def q2:int 0
+        while (q2 < n) {
+            while ((itemAt z (k + 1)) < (to_double q2)) {
+                k = (k + 1)
+            }
+            def vk2:int (itemAt v k)
+            def dq:int (q2 - vk2)
+            set d q2 ((to_double (dq * dq)) + (itemAt f vk2))
+            q2 = (q2 + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; Zhang-Suen thinning
+    ; ----------------------------------------------------------------------
+
+    fn at:int (m:[int] x:int y:int) {
+        if ((x < 0) || (y < 0) || (x >= w) || (y >= h)) {
+            return 0
+        }
+        if ((itemAt m ((y * w) + x)) != 0) {
+            return 1
+        }
+        return 0
+    }
+
+    fn thin:[int] (mask:[int]) {
+        def n:int (w * h)
+        def m:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        while (i < n) {
+            set m i (itemAt mask i)
+            i = (i + 1)
+        }
+        def changed:boolean true
+        def guard:int 0
+        while (changed && (guard < 200)) {
+            changed = false
+            def pass:int 0
+            while (pass < 2) {
+                def kill:[int]
+                def y:int 0
+                while (y < h) {
+                    def x:int 0
+                    while (x < w) {
+                        if ((itemAt m ((y * w) + x)) != 0) {
+                            def p2:int (this.at(m x (y - 1)))
+                            def p3:int (this.at(m (x + 1) (y - 1)))
+                            def p4:int (this.at(m (x + 1) y))
+                            def p5:int (this.at(m (x + 1) (y + 1)))
+                            def p6:int (this.at(m x (y + 1)))
+                            def p7:int (this.at(m (x - 1) (y + 1)))
+                            def p8:int (this.at(m (x - 1) y))
+                            def p9:int (this.at(m (x - 1) (y - 1)))
+                            def bsum:int (p2 + p3 + p4 + p5 + p6 + p7 + p8 + p9)
+                            if ((bsum >= 2) && (bsum <= 6)) {
+                                def a:int 0
+                                if ((p2 == 0) && (p3 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p3 == 0) && (p4 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p4 == 0) && (p5 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p5 == 0) && (p6 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p6 == 0) && (p7 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p7 == 0) && (p8 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p8 == 0) && (p9 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if ((p9 == 0) && (p2 == 1)) {
+                                    a = (a + 1)
+                                }
+                                if (a == 1) {
+                                    def ok:boolean false
+                                    if (pass == 0) {
+                                        ok = ((((p2 * p4) * p6) == 0) && (((p4 * p6) * p8) == 0))
+                                    } {
+                                        ok = ((((p2 * p4) * p8) == 0) && (((p2 * p6) * p8) == 0))
+                                    }
+                                    if ok {
+                                        push kill ((y * w) + x)
+                                    }
+                                }
+                            }
+                        }
+                        x = (x + 1)
+                    }
+                    y = (y + 1)
+                }
+                def k:int 0
+                while (k < (array_length kill)) {
+                    set m (itemAt kill k) 0
+                    k = (k + 1)
+                }
+                if ((array_length kill) > 0) {
+                    changed = true
+                }
+                pass = (pass + 1)
+            }
+            guard = (guard + 1)
+        }
+        return m
+    }
+
+    fn neighbourCount:int (m:[int] p:int) {
+        def x:int (p - ((idiv p w) * w))
+        def y:int (idiv p w)
+        def c:int 0
+        def dy:int (0 - 1)
+        while (dy <= 1) {
+            def dx:int (0 - 1)
+            while (dx <= 1) {
+                if ((dx != 0) || (dy != 0)) {
+                    c = (c + (this.at(m (x + dx) (y + dy))))
+                }
+                dx = (dx + 1)
+            }
+            dy = (dy + 1)
+        }
+        return c
+    }
+
+    ; ----------------------------------------------------------------------
+    ; 4. stroke graph and 5. brush fit
+    ; ----------------------------------------------------------------------
+
+    fn inkStrokes:void () {
+        inkDist = (this.edt(ink))
+        skel = (this.thin(ink))
+        def raw:[EvgSkelEdge] (this.graphChains(skel inkDist))
+        def chains:[EvgSkelEdge] (this.bridgeGaps(raw (2.5 * scale)))
+        def c:int 0
+        def made:int 0
+        while (c < (array_length chains)) {
+            def s:EvgBrushStroke (this.strokeFromChain((itemAt chains c)))
+            if (s.alive) {
+                s.kind = "ink"
+                push strokes s
+                made = (made + 1)
+            }
+            c = (c + 1)
+        }
+        this.clusterInkColours()
+        inkCount = made
+        this.highlightStrokes()
+        this.note(("ink graph: " + (to_string (array_length raw)) + " chains, " + (to_string (array_length chains)) + " after bridging gaps, " + (to_string made) + " strokes"))
+    }
+
+    fn highlightStrokes:void () {
+        def n:int (w * h)
+        def any:int 0
+        def i:int 0
+        while (i < n) {
+            any = (any + (itemAt hole i))
+            i = (i + 1)
+        }
+        if (any == 0) {
+            return
+        }
+        def hd:[double] (this.edt(hole))
+        def hs:[int] (this.thin(hole))
+        def chains:[EvgSkelEdge] (this.graphChains(hs hd))
+        def c:int 0
+        while (c < (array_length chains)) {
+            def ch:EvgSkelEdge (itemAt chains c)
+            def keepMin:double options.inkMinArea
+            options.inkMinArea = 0.0
+            def s:EvgBrushStroke (this.strokeFromChain(ch))
+            options.inkMinArea = keepMin
+            if (s.alive) {
+                ; the light core of the hole, not its rim
+                def sr:double 0.0
+                def sg:double 0.0
+                def sb:double 0.0
+                def k:int 0
+                while (k < (ch.len())) {
+                    def p:int (itemAt ch.pix k)
+                    sr = (sr + (itemAt pr p))
+                    sg = (sg + (itemAt pg p))
+                    sb = (sb + (itemAt pb p))
+                    k = (k + 1)
+                }
+                def cn:double (to_double (ch.len()))
+                s.r = (EvgStrokeTracer.clampByte((sr / cn)))
+                s.g = (EvgStrokeTracer.clampByte((sg / cn)))
+                s.b = (EvgStrokeTracer.clampByte((sb / cn)))
+                s.kind = "highlight"
+                push highlights s
+            }
+            c = (c + 1)
+        }
+        highlightCount = (array_length highlights)
+    }
+
+    ; Skeleton sk (with distance field dist) → chains of paired edges.
+    fn graphChains:[EvgSkelEdge] (sk:[int] dist:[double]) {
+        gSkel = sk
+        gDist = dist
+        def n:int (w * h)
+        ; nodes: skeleton pixels that are not on a simple run
+        def nodeOf:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        while (i < n) {
+            set nodeOf i (0 - 1)
+            i = (i + 1)
+        }
+        def isNode:[int] (EvgStrokeTracer.zerosI(n))
+        i = 0
+        while (i < n) {
+            if ((itemAt gSkel i) != 0) {
+                if ((this.neighbourCount(gSkel i)) != 2) {
+                    set isNode i 1
+                }
+            }
+            i = (i + 1)
+        }
+        def nodeX:[double]
+        def nodeY:[double]
+        def nodeR:[double]
+        def nodeCount:int 0
+        i = 0
+        while (i < n) {
+            if (((itemAt isNode i) != 0) && ((itemAt nodeOf i) < 0)) {
+                ; flood the cluster of node pixels
+                def stack:[int]
+                push stack i
+                set nodeOf i nodeCount
+                def sx:double 0.0
+                def sy:double 0.0
+                def sr:double 0.0
+                def cnt:double 0.0
+                while ((array_length stack) > 0) {
+                    def p:int (itemAt stack ((array_length stack) - 1))
+                    removeLast stack
+                    def px:int (p - ((idiv p w) * w))
+                    def py:int (idiv p w)
+                    sx = (sx + (to_double px))
+                    sy = (sy + (to_double py))
+                    sr = (sr + (itemAt gDist p))
+                    cnt = (cnt + 1.0)
+                    def dy:int (0 - 1)
+                    while (dy <= 1) {
+                        def dx:int (0 - 1)
+                        while (dx <= 1) {
+                            def qx:int (px + dx)
+                            def qy:int (py + dy)
+                            if ((qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                                def q:int ((qy * w) + qx)
+                                if (((itemAt isNode q) != 0) && ((itemAt nodeOf q) < 0)) {
+                                    set nodeOf q nodeCount
+                                    push stack q
+                                }
+                            }
+                            dx = (dx + 1)
+                        }
+                        dy = (dy + 1)
+                    }
+                }
+                push nodeX ((sx / cnt) + 0.5)
+                push nodeY ((sy / cnt) + 0.5)
+                push nodeR (sr / cnt)
+                nodeCount = (nodeCount + 1)
+            }
+            i = (i + 1)
+        }
+        ; edges
+        def edges:[EvgSkelEdge]
+        def visited:[int] (EvgStrokeTracer.zerosI(n))
+        i = 0
+        while (i < n) {
+            if ((itemAt isNode i) != 0) {
+                def ix:int (i - ((idiv i w) * w))
+                def iy:int (idiv i w)
+                def dy2:int (0 - 1)
+                while (dy2 <= 1) {
+                    def dx2:int (0 - 1)
+                    while (dx2 <= 1) {
+                        def qx2:int (ix + dx2)
+                        def qy2:int (iy + dy2)
+                        if (((dx2 != 0) || (dy2 != 0)) && (qx2 >= 0) && (qy2 >= 0) && (qx2 < w) && (qy2 < h)) {
+                            def q2:int ((qy2 * w) + qx2)
+                            if (((itemAt gSkel q2) != 0) && ((itemAt isNode q2) == 0) && ((itemAt visited q2) == 0)) {
+                                def e:EvgSkelEdge (this.walkEdge(i q2 isNode nodeOf visited))
+                                if ((e.b) < 0) {
+                                    ; a dead end inside a run: make it a node
+                                    def last:int (itemAt e.pix ((array_length e.pix) - 1))
+                                    push nodeX ((to_double (last - ((idiv last w) * w))) + 0.5)
+                                    push nodeY ((to_double (idiv last w)) + 0.5)
+                                    push nodeR (itemAt gDist last)
+                                    e.b = nodeCount
+                                    nodeCount = (nodeCount + 1)
+                                }
+                                push edges e
+                            }
+                        }
+                        dx2 = (dx2 + 1)
+                    }
+                    dy2 = (dy2 + 1)
+                }
+            }
+            i = (i + 1)
+        }
+        ; closed loops (no node at all)
+        i = 0
+        while (i < n) {
+            if (((itemAt gSkel i) != 0) && ((itemAt isNode i) == 0) && ((itemAt visited i) == 0)) {
+                set isNode i 1
+                set nodeOf i nodeCount
+                push nodeX ((to_double (i - ((idiv i w) * w))) + 0.5)
+                push nodeY ((to_double (idiv i w)) + 0.5)
+                push nodeR (itemAt gDist i)
+                nodeCount = (nodeCount + 1)
+                def lx:int (i - ((idiv i w) * w))
+                def ly:int (idiv i w)
+                def found:int (0 - 1)
+                def dy3:int (0 - 1)
+                while (dy3 <= 1) {
+                    def dx3:int (0 - 1)
+                    while (dx3 <= 1) {
+                        if ((found < 0) && ((dx3 != 0) || (dy3 != 0))) {
+                            if ((this.at(gSkel (lx + dx3) (ly + dy3))) == 1) {
+                                found = (((ly + dy3) * w) + (lx + dx3))
+                            }
+                        }
+                        dx3 = (dx3 + 1)
+                    }
+                    dy3 = (dy3 + 1)
+                }
+                if (found >= 0) {
+                    def e2:EvgSkelEdge (this.walkEdge(i found isNode nodeOf visited))
+                    if ((e2.b) < 0) {
+                        e2.b = e2.a
+                    }
+                    push edges e2
+                } {
+                    ; a lone pixel
+                    def e3 (new EvgSkelEdge())
+                    this.pushEdgePoint(e3 i)
+                    e3.a = (nodeCount - 1)
+                    e3.b = (nodeCount - 1)
+                    push edges e3
+                }
+            }
+            i = (i + 1)
+        }
+        ; isolated node pixels (dots) get a zero-length edge
+        def nodeDeg:[int] (EvgStrokeTracer.zerosI(nodeCount))
+        def ei:int 0
+        while (ei < (array_length edges)) {
+            def ee:EvgSkelEdge (itemAt edges ei)
+            set nodeDeg ee.a ((itemAt nodeDeg ee.a) + 1)
+            set nodeDeg ee.b ((itemAt nodeDeg ee.b) + 1)
+            ei = (ei + 1)
+        }
+        i = 0
+        while (i < n) {
+            if ((itemAt isNode i) != 0) {
+                def nd:int (itemAt nodeOf i)
+                if ((nd >= 0) && ((itemAt nodeDeg nd) == 0)) {
+                    def e4 (new EvgSkelEdge())
+                    this.pushEdgePoint(e4 i)
+                    e4.a = nd
+                    e4.b = nd
+                    push edges e4
+                    set nodeDeg nd 2
+                }
+            }
+            i = (i + 1)
+        }
+        this.pruneSpurs(edges nodeDeg nodeR)
+        this.pruneSpurs(edges nodeDeg nodeR)
+        return (this.pairEdges(edges nodeCount nodeX nodeY nodeR))
+    }
+
+    fn pushEdgePoint:void (e:EvgSkelEdge p:int) {
+        push e.pix p
+        push e.xs ((to_double (p - ((idiv p w) * w))) + 0.5)
+        push e.ys ((to_double (idiv p w)) + 0.5)
+        def r:double ((itemAt gDist p) - 0.5)
+        if (r < 0.5) {
+            r = 0.5
+        }
+        push e.rs r
+    }
+
+    ; Walk from node pixel `start` through `first` until another node pixel.
+    fn walkEdge:EvgSkelEdge (start:int first:int isNode:[int] nodeOf:[int] visited:[int]) {
+        def e (new EvgSkelEdge())
+        e.a = (itemAt nodeOf start)
+        e.b = (0 - 1)
+        this.pushEdgePoint(e start)
+        def prev:int start
+        def cur:int first
+        def steps:int 0
+        def going:boolean true
+        while going {
+            this.pushEdgePoint(e cur)
+            steps = (steps + 1)
+            if ((itemAt isNode cur) != 0) {
+                e.b = (itemAt nodeOf cur)
+                going = false
+            } {
+                set visited cur 1
+                def cx:int (cur - ((idiv cur w) * w))
+                def cy:int (idiv cur w)
+                def nextNode:int (0 - 1)
+                def nextOrth:int (0 - 1)
+                def nextDiag:int (0 - 1)
+                def dy:int (0 - 1)
+                while (dy <= 1) {
+                    def dx:int (0 - 1)
+                    while (dx <= 1) {
+                        def qx:int (cx + dx)
+                        def qy:int (cy + dy)
+                        if (((dx != 0) || (dy != 0)) && (qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                            def q:int ((qy * w) + qx)
+                            if (((itemAt gSkel q) != 0) && (q != prev)) {
+                                if ((itemAt isNode q) != 0) {
+                                    ; do not bounce straight back into the start
+                                    if ((q != start) || (steps > 2)) {
+                                        nextNode = q
+                                    }
+                                } {
+                                    if ((itemAt visited q) == 0) {
+                                        if ((dx == 0) || (dy == 0)) {
+                                            nextOrth = q
+                                        } {
+                                            nextDiag = q
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        dx = (dx + 1)
+                    }
+                    dy = (dy + 1)
+                }
+                def nxt:int nextNode
+                if (nxt < 0) {
+                    nxt = nextOrth
+                }
+                if (nxt < 0) {
+                    nxt = nextDiag
+                }
+                if (nxt < 0) {
+                    going = false
+                } {
+                    prev = cur
+                    cur = nxt
+                }
+            }
+        }
+        return e
+    }
+
+    ; Medial-axis spurs: a short branch from a junction to a free end that is
+    ; no longer than the brush is wide there.
+    fn pruneSpurs:void (edges:[EvgSkelEdge] nodeDeg:[int] nodeR:[double]) {
+        def i:int 0
+        while (i < (array_length edges)) {
+            def e:EvgSkelEdge (itemAt edges i)
+            if (e.alive && (e.a != e.b)) {
+                def da:int (itemAt nodeDeg e.a)
+                def db:int (itemAt nodeDeg e.b)
+                def junction:int (0 - 1)
+                if ((da == 1) && (db >= 3)) {
+                    junction = e.b
+                }
+                if ((db == 1) && (da >= 3)) {
+                    junction = e.a
+                }
+                if (junction >= 0) {
+                    def limit:double (((itemAt nodeR junction) * 1.8) + 2.0)
+                    if ((to_double (e.len())) <= limit) {
+                        e.alive = false
+                        set nodeDeg e.a ((itemAt nodeDeg e.a) - 1)
+                        set nodeDeg e.b ((itemAt nodeDeg e.b) - 1)
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+    }
+
+    ; Direction leaving node through edge end (0 = start, 1 = end), into out.
+    fn endDirection:void (e:EvgSkelEdge atEnd:int nx:double ny:double reach:double out:[double]) {
+        def n:int (e.len())
+        def idx:int 0
+        def stepDir:int 1
+        if (atEnd == 1) {
+            idx = (n - 1)
+            stepDir = (0 - 1)
+        }
+        def tx:double (itemAt e.xs idx)
+        def ty:double (itemAt e.ys idx)
+        def k:int idx
+        def going:boolean true
+        while going {
+            def kk:int (k + stepDir)
+            if ((kk < 0) || (kk >= n)) {
+                going = false
+            } {
+                k = kk
+                tx = (itemAt e.xs k)
+                ty = (itemAt e.ys k)
+                def ddx:double (tx - nx)
+                def ddy:double (ty - ny)
+                if (((ddx * ddx) + (ddy * ddy)) >= (reach * reach)) {
+                    going = false
+                }
+            }
+        }
+        def dx:double (tx - nx)
+        def dy:double (ty - ny)
+        def l:double (sqrt ((dx * dx) + (dy * dy)))
+        if (l < 0.000001) {
+            set out 0 0.0
+            set out 1 0.0
+            return
+        }
+        set out 0 (dx / l)
+        set out 1 (dy / l)
+    }
+
+    ; Pair edge ends at each node by straightest continuation and chain the
+    ; pairs into strokes. Returns one merged edge per stroke.
+    fn pairEdges:[EvgSkelEdge] (edges:[EvgSkelEdge] nodeCount:int nodeX:[double] nodeY:[double] nodeR:[double]) {
+        def m:int (array_length edges)
+        def link:[int] (EvgStrokeTracer.zerosI((m * 2)))
+        def i:int 0
+        while (i < (m * 2)) {
+            set link i (0 - 1)
+            i = (i + 1)
+        }
+        ; incident ends per node
+        def endsAt:[int]
+        def endsNode:[int]
+        i = 0
+        while (i < m) {
+            def e:EvgSkelEdge (itemAt edges i)
+            if (e.alive && ((e.len()) > 1)) {
+                push endsAt (i * 2)
+                push endsNode e.a
+                push endsAt ((i * 2) + 1)
+                push endsNode e.b
+            }
+            i = (i + 1)
+        }
+        def cosLimit:double (0.0 - (cos ((options.maxTurn * 3.141592653589793) / 180.0)))
+        def byNode:[int] (EvgStrokeTracer.zerosI(nodeCount))
+        ; gather ends per node by scanning (nodes are few relative to pixels)
+        def order:[int]
+        def starts:[int] (EvgStrokeTracer.zerosI((nodeCount + 1)))
+        def ne:int (array_length endsAt)
+        i = 0
+        while (i < ne) {
+            def nd:int (itemAt endsNode i)
+            set starts (nd + 1) ((itemAt starts (nd + 1)) + 1)
+            i = (i + 1)
+        }
+        i = 1
+        while (i <= nodeCount) {
+            set starts i ((itemAt starts i) + (itemAt starts (i - 1)))
+            i = (i + 1)
+        }
+        def fillPos:[int] (EvgStrokeTracer.zerosI(nodeCount))
+        i = 0
+        while (i < ne) {
+            push order 0
+            i = (i + 1)
+        }
+        i = 0
+        while (i < ne) {
+            def nd2:int (itemAt endsNode i)
+            set order ((itemAt starts nd2) + (itemAt fillPos nd2)) (itemAt endsAt i)
+            set fillPos nd2 ((itemAt fillPos nd2) + 1)
+            i = (i + 1)
+        }
+        def dir:[double]
+        push dir 0.0
+        push dir 0.0
+        def nd3:int 0
+        while (nd3 < nodeCount) {
+            def a0:int (itemAt starts nd3)
+            def a1:int (itemAt starts (nd3 + 1))
+            def k:int (a1 - a0)
+            if (k >= 2) {
+                def dxs:[double]
+                def dys:[double]
+                def rad:[double]
+                def j:int a0
+                def reach:double (((itemAt nodeR nd3) * 2.0) + 3.0)
+                if (reach > (4.0 * scale)) {
+                    reach = (4.0 * scale)
+                }
+                while (j < a1) {
+                    def code:int (itemAt order j)
+                    def ed:EvgSkelEdge (itemAt edges (idiv code 2))
+                    def endIs:int (code - ((idiv code 2) * 2))
+                    this.endDirection(ed endIs (itemAt nodeX nd3) (itemAt nodeY nd3) reach dir)
+                    push dxs (itemAt dir 0)
+                    push dys (itemAt dir 1)
+                    def rr:double 0.0
+                    if (endIs == 0) {
+                        rr = (itemAt ed.rs (idiv (ed.len()) 4))
+                    } {
+                        rr = (itemAt ed.rs ((ed.len()) - 1 - (idiv (ed.len()) 4)))
+                    }
+                    push rad rr
+                    j = (j + 1)
+                }
+                ; greedy straightest pairs
+                def used:[int] (EvgStrokeTracer.zerosI(k))
+                def more:boolean true
+                while more {
+                    def best:double 10.0
+                    def bi:int (0 - 1)
+                    def bj:int (0 - 1)
+                    def p:int 0
+                    while (p < k) {
+                        if ((itemAt used p) == 0) {
+                            def q:int (p + 1)
+                            while (q < k) {
+                                if ((itemAt used q) == 0) {
+                                    def codeP:int (itemAt order (a0 + p))
+                                    def codeQ:int (itemAt order (a0 + q))
+                                    ; an edge may not continue into itself unless it is a loop
+                                    def same:boolean ((idiv codeP 2) == (idiv codeQ 2))
+                                    def dot:double (((itemAt dxs p) * (itemAt dxs q)) + ((itemAt dys p) * (itemAt dys q)))
+                                    def rp:double (itemAt rad p)
+                                    def rq:double (itemAt rad q)
+                                    def diff:double (rp - rq)
+                                    if (diff < 0.0) {
+                                        diff = (0.0 - diff)
+                                    }
+                                    def score:double (dot + (0.4 * (diff / ((rp + rq) + 0.001))))
+                                    if ((dot <= cosLimit) && (score < best) && ((same == false) || (k == 2))) {
+                                        best = score
+                                        bi = p
+                                        bj = q
+                                    }
+                                }
+                                q = (q + 1)
+                            }
+                        }
+                        p = (p + 1)
+                    }
+                    if (bi < 0) {
+                        more = false
+                    } {
+                        set used bi 1
+                        set used bj 1
+                        def ca:int (itemAt order (a0 + bi))
+                        def cb:int (itemAt order (a0 + bj))
+                        set link ca cb
+                        set link cb ca
+                    }
+                }
+            }
+            nd3 = (nd3 + 1)
+        }
+        return (this.assemble(edges link))
+    }
+
+
+    ; Chain edges whose ends are linked (link[2e+end] = 2f+end' or -1) into
+    ; single edges, starting from free ends, then the remaining loops.
+    fn assemble:[EvgSkelEdge] (edges:[EvgSkelEdge] link:[int]) {
+        def m:int (array_length edges)
+        def i:int 0
+        def done:[int] (EvgStrokeTracer.zerosI(m))
+        def chains:[EvgSkelEdge]
+        def pass:int 0
+        while (pass < 2) {
+            i = 0
+            while (i < m) {
+                def e2:EvgSkelEdge (itemAt edges i)
+                if (e2.alive && ((itemAt done i) == 0)) {
+                    ; pass 0 starts only from free ends; pass 1 takes loops
+                    def startEnd:int (0 - 1)
+                    if ((itemAt link (i * 2)) < 0) {
+                        startEnd = 0
+                    } {
+                        if ((itemAt link ((i * 2) + 1)) < 0) {
+                            startEnd = 1
+                        }
+                    }
+                    if ((e2.len()) <= 1) {
+                        startEnd = 0
+                    }
+                    if ((pass == 1) && (startEnd < 0)) {
+                        startEnd = 0
+                    }
+                    if (startEnd >= 0) {
+                        def chain (new EvgSkelEdge())
+                        def curE:int i
+                        def inEnd:int startEnd
+                        def walking:boolean true
+                        while walking {
+                            set done curE 1
+                            def ce:EvgSkelEdge (itemAt edges curE)
+                            this.appendEdge(chain ce inEnd)
+                            def outEnd:int (1 - inEnd)
+                            def nxt:int (itemAt link ((curE * 2) + outEnd))
+                            if (nxt < 0) {
+                                walking = false
+                            } {
+                                def ne2:int (idiv nxt 2)
+                                if ((itemAt done ne2) != 0) {
+                                    walking = false
+                                } {
+                                    curE = ne2
+                                    inEnd = (nxt - (ne2 * 2))
+                                }
+                            }
+                        }
+                        push chains chain
+                    }
+                }
+                i = (i + 1)
+            }
+            pass = (pass + 1)
+        }
+        return chains
+    }
+
+    ; Join chain ends that face each other across a small gap: the brush
+    ; carries on where the linework only breaks.
+    fn bridgeGaps:[EvgSkelEdge] (chains:[EvgSkelEdge] maxGap:double) {
+        def m:int (array_length chains)
+        def link:[int] (EvgStrokeTracer.zerosI((m * 2)))
+        def ex:[double]
+        def ey:[double]
+        def tx:[double]
+        def ty:[double]
+        def dir:[double]
+        push dir 0.0
+        push dir 0.0
+        def i:int 0
+        while (i < (m * 2)) {
+            set link i (0 - 1)
+            def ch:EvgSkelEdge (itemAt chains (idiv i 2))
+            def endIs:int (i - ((idiv i 2) * 2))
+            def n:int (ch.len())
+            def idx:int 0
+            if (endIs == 1) {
+                idx = (n - 1)
+            }
+            def px:double (itemAt ch.xs idx)
+            def py:double (itemAt ch.ys idx)
+            push ex px
+            push ey py
+            ; direction from inside the chain out through this end
+            this.endDirection(ch endIs px py (3.0 * scale) dir)
+            push tx (0.0 - (itemAt dir 0))
+            push ty (0.0 - (itemAt dir 1))
+            i = (i + 1)
+        }
+        def more:boolean true
+        while more {
+            def best:double 1000000000.0
+            def bi:int (0 - 1)
+            def bj:int (0 - 1)
+            def a:int 0
+            while (a < (m * 2)) {
+                def ca:EvgSkelEdge (itemAt chains (idiv a 2))
+                if (((itemAt link a) < 0) && ((ca.len()) > 2)) {
+                    def b:int (a + 1)
+                    while (b < (m * 2)) {
+                        def cb:EvgSkelEdge (itemAt chains (idiv b 2))
+                        if (((itemAt link b) < 0) && ((idiv a 2) != (idiv b 2)) && ((cb.len()) > 2)) {
+                            def dx:double ((itemAt ex b) - (itemAt ex a))
+                            def dy:double ((itemAt ey b) - (itemAt ey a))
+                            def d:double (sqrt ((dx * dx) + (dy * dy)))
+                            if ((d <= maxGap) && (d > 0.0)) {
+                                def ux:double (dx / d)
+                                def uy:double (dy / d)
+                                def alA:double (((itemAt tx a) * ux) + ((itemAt ty a) * uy))
+                                def alB:double (0.0 - (((itemAt tx b) * ux) + ((itemAt ty b) * uy)))
+                                def straight:double (0.0 - (((itemAt tx a) * (itemAt tx b)) + ((itemAt ty a) * (itemAt ty b))))
+                                if ((alA > 0.6) && (alB > 0.6) && (straight > 0.5)) {
+                                    def score:double (d * (3.0 - ((alA + alB) + straight)))
+                                    if (score < best) {
+                                        best = score
+                                        bi = a
+                                        bj = b
+                                    }
+                                }
+                            }
+                        }
+                        b = (b + 1)
+                    }
+                }
+                a = (a + 1)
+            }
+            if (bi < 0) {
+                more = false
+            } {
+                set link bi bj
+                set link bj bi
+            }
+        }
+        return (this.assemble(chains link))
+    }
+
+    fn appendEdge:void (chain:EvgSkelEdge e:EvgSkelEdge fromEnd:int) {
+        def n:int (e.len())
+        def k:int 0
+        while (k < n) {
+            def idx:int k
+            if (fromEnd == 1) {
+                idx = ((n - 1) - k)
+            }
+            def p:int (itemAt e.pix idx)
+            def skip:boolean false
+            def cn:int (array_length chain.pix)
+            if (cn > 0) {
+                if ((itemAt chain.pix (cn - 1)) == p) {
+                    skip = true
+                }
+            }
+            if (skip == false) {
+                push chain.pix p
+                push chain.xs (itemAt e.xs idx)
+                push chain.ys (itemAt e.ys idx)
+                push chain.rs (itemAt e.rs idx)
+            }
+            k = (k + 1)
+        }
+    }
+
+    ; Douglas-Peucker on the smoothed chain, kept indices into keep[].
+    fn simplify:void (xs:[double] ys:[double] a:int b:int tol:double keep:[int]) {
+        if (b <= (a + 1)) {
+            return
+        }
+        def ax:double (itemAt xs a)
+        def ay:double (itemAt ys a)
+        def bx:double (itemAt xs b)
+        def by:double (itemAt ys b)
+        def dx:double (bx - ax)
+        def dy:double (by - ay)
+        def l2:double ((dx * dx) + (dy * dy))
+        def worst:double (0.0 - 1.0)
+        def wi:int (0 - 1)
+        def i:int (a + 1)
+        while (i < b) {
+            def px:double ((itemAt xs i) - ax)
+            def py:double ((itemAt ys i) - ay)
+            def d:double 0.0
+            if (l2 < 0.000001) {
+                d = (sqrt ((px * px) + (py * py)))
+            } {
+                def cr:double ((px * dy) - (py * dx))
+                if (cr < 0.0) {
+                    cr = (0.0 - cr)
+                }
+                d = (cr / (sqrt l2))
+            }
+            if (d > worst) {
+                worst = d
+                wi = i
+            }
+            i = (i + 1)
+        }
+        if (worst > tol) {
+            set keep wi 1
+            this.simplify(xs ys a wi tol keep)
+            this.simplify(xs ys wi b tol keep)
+        }
+    }
+
+    fn strokeFromChain:EvgBrushStroke (c:EvgSkelEdge) {
+        def s (new EvgBrushStroke())
+        def n:int (c.len())
+        if (n == 0) {
+            s.alive = false
+            return s
+        }
+        ; colour: mean of the source under the centreline
+        ; colour: the darker half of the source under the centreline (the
+        ; rest is antialiasing towards the paper)
+        def lums:[double]
+        def maxR:double 0.0
+        def k:int 0
+        while (k < n) {
+            push lums (itemAt lum (itemAt c.pix k))
+            if ((itemAt c.rs k) > maxR) {
+                maxR = (itemAt c.rs k)
+            }
+            k = (k + 1)
+        }
+        def sl:[double] (sort lums)
+        def median:double (itemAt sl (idiv n 2))
+        def cr:double 0.0
+        def cg:double 0.0
+        def cb:double 0.0
+        def cn:double 0.0
+        k = 0
+        while (k < n) {
+            def p:int (itemAt c.pix k)
+            if ((itemAt lum p) <= median) {
+                cr = (cr + (itemAt pr p))
+                cg = (cg + (itemAt pg p))
+                cb = (cb + (itemAt pb p))
+                cn = (cn + 1.0)
+            }
+            k = (k + 1)
+        }
+        s.r = (EvgStrokeTracer.clampByte((cr / cn)))
+        s.g = (EvgStrokeTracer.clampByte((cg / cn)))
+        s.b = (EvgStrokeTracer.clampByte((cb / cn)))
+        ; too little ink to be worth a stroke
+        def area:double ((to_double n) * (2.0 * maxR))
+        if (area < ((options.inkMinArea * scale) * scale)) {
+            s.alive = false
+            return s
+        }
+        ; smooth (3 passes of a 5-tap average, ends pinned)
+        def xs:[double]
+        def ys:[double]
+        k = 0
+        while (k < n) {
+            push xs (itemAt c.xs k)
+            push ys (itemAt c.ys k)
+            k = (k + 1)
+        }
+        def pass:int 0
+        while (pass < 3) {
+            def nx:[double]
+            def ny:[double]
+            k = 0
+            while (k < n) {
+                if ((k < 2) || (k > (n - 3))) {
+                    push nx (itemAt xs k)
+                    push ny (itemAt ys k)
+                } {
+                    push nx (((((itemAt xs (k - 2)) + (itemAt xs (k - 1))) + ((itemAt xs k) + (itemAt xs (k + 1)))) + (itemAt xs (k + 2))) / 5.0)
+                    push ny (((((itemAt ys (k - 2)) + (itemAt ys (k - 1))) + ((itemAt ys k) + (itemAt ys (k + 1)))) + (itemAt ys (k + 2))) / 5.0)
+                }
+                k = (k + 1)
+            }
+            xs = nx
+            ys = ny
+            pass = (pass + 1)
+        }
+        ; chain length for measured-width parameter
+        def cum:[double]
+        push cum 0.0
+        k = 1
+        while (k < n) {
+            def ddx:double ((itemAt xs k) - (itemAt xs (k - 1)))
+            def ddy:double ((itemAt ys k) - (itemAt ys (k - 1)))
+            push cum ((itemAt cum (k - 1)) + (sqrt ((ddx * ddx) + (ddy * ddy))))
+            k = (k + 1)
+        }
+        def total:double (itemAt cum (n - 1))
+        if (total < 1.0) {
+            ; a dot: one press of the brush
+            def mx:double 0.0
+            def my:double 0.0
+            k = 0
+            while (k < n) {
+                mx = (mx + (itemAt xs k))
+                my = (my + (itemAt ys k))
+                k = (k + 1)
+            }
+            s.addPoint((mx / (to_double n)) (my / (to_double n)))
+            s.maxWidth = ((maxR * 2.0) + 0.5)
+            s.startWidth = 1.0
+            s.endWidth = 1.0
+            s.attack = 0.0
+            s.release = 0.0
+            s.resample(1.0)
+            return s
+        }
+        def keep:[int] (EvgStrokeTracer.zerosI(n))
+        set keep 0 1
+        set keep (n - 1) 1
+        this.simplify(xs ys 0 (n - 1) (0.3 * scale) keep)
+        k = 0
+        while (k < n) {
+            if ((itemAt keep k) != 0) {
+                s.addPoint((itemAt xs k) (itemAt ys k))
+            }
+            k = (k + 1)
+        }
+        s.resample(1.0)
+        ; measured widths at the samples
+        def ms:[double]
+        def m:int (array_length s.st)
+        def j:int 0
+        def q:int 0
+        while (j < m) {
+            def target:double ((itemAt s.st j) * total)
+            while ((q < (n - 2)) && ((itemAt cum (q + 1)) < target)) {
+                q = (q + 1)
+            }
+            def span:double ((itemAt cum (q + 1)) - (itemAt cum q))
+            def f:double 0.0
+            if (span > 0.0) {
+                f = ((target - (itemAt cum q)) / span)
+            }
+            if (f > 1.0) {
+                f = 1.0
+            }
+            def rr:double (((itemAt c.rs q) * (1.0 - f)) + ((itemAt c.rs (q + 1)) * f))
+            push ms (2.0 * rr)
+            j = (j + 1)
+        }
+        this.fitBrush(s ms)
+        return s
+    }
+
+    ; Fit the brush model to measured widths ms (one per sample of s).
+    fn fitBrush:void (s:EvgBrushStroke ms:[double]) {
+        def m:int (array_length ms)
+        def sorted:[double]
+        def i:int 0
+        while (i < m) {
+            push sorted (itemAt ms i)
+            i = (i + 1)
+        }
+        sorted = (sort sorted)
+        def w80:double (itemAt sorted (to_int ((to_double (m - 1)) * 0.8)))
+        if (s.length < (1.5 * w80)) {
+            ; short: a press, round both ends
+            s.maxWidth = w80
+            s.startWidth = 0.7
+            s.attack = 0.3
+            s.endWidth = 0.5
+            s.release = 0.3
+            return
+        }
+        def starts:[double]
+        push starts 0.15
+        push starts 0.4
+        push starts 0.7
+        def attacks:[double]
+        push attacks 0.04
+        push attacks 0.1
+        push attacks 0.2
+        push attacks 0.35
+        def ends:[double]
+        push ends 0.1
+        push ends 0.45
+        def releases:[double]
+        push releases 0.04
+        push releases 0.1
+        push releases 0.2
+        push releases 0.35
+        push releases 0.5
+        def scales:[double]
+        push scales 0.9
+        push scales 1.0
+        push scales 1.12
+        def bestErr:double 1000000000000.0
+        def a:int 0
+        while (a < 3) {
+            s.maxWidth = (w80 * (itemAt scales a))
+            def b:int 0
+            while (b < 3) {
+                s.startWidth = (itemAt starts b)
+                def c:int 0
+                while (c < 4) {
+                    s.attack = (itemAt attacks c)
+                    def d:int 0
+                    while (d < 2) {
+                        s.endWidth = (itemAt ends d)
+                        def e:int 0
+                        while (e < 5) {
+                            s.release = (itemAt releases e)
+                            def err:double 0.0
+                            def k:int 0
+                            while (k < m) {
+                                def diff:double ((itemAt ms k) - (s.widthAt((itemAt s.st k))))
+                                err = (err + (diff * diff))
+                                k = (k + 1)
+                            }
+                            if (err < bestErr) {
+                                bestErr = err
+                                i = ((((((a * 3) + b) * 4) + c) * 2) + d)
+                                i = ((i * 5) + e)
+                            }
+                            e = (e + 1)
+                        }
+                        d = (d + 1)
+                    }
+                    c = (c + 1)
+                }
+                b = (b + 1)
+            }
+            a = (a + 1)
+        }
+        def e2:int (i - ((idiv i 5) * 5))
+        i = (idiv i 5)
+        def d2:int (i - ((idiv i 2) * 2))
+        i = (idiv i 2)
+        def c2:int (i - ((idiv i 4) * 4))
+        i = (idiv i 4)
+        def b2:int (i - ((idiv i 3) * 3))
+        def a2:int (idiv i 3)
+        s.maxWidth = (w80 * (itemAt scales a2))
+        s.startWidth = (itemAt starts b2)
+        s.attack = (itemAt attacks c2)
+        s.endWidth = (itemAt ends d2)
+        s.release = (itemAt releases e2)
+    }
+
+    ; At most options.inkColors ink colours (k-means on the stroke colours,
+    ; weighted by stroke length), so the painter changes ink rarely.
+    fn clusterInkColours:void () {
+        def n:int (array_length strokes)
+        if (n == 0) {
+            return
+        }
+        def k:int options.inkColors
+        if (k < 1) {
+            k = 1
+        }
+        if (k > n) {
+            k = n
+        }
+        ; seeds: darkest, then farthest-first
+        def cR:[double]
+        def cG:[double]
+        def cB:[double]
+        def best:int 0
+        def bestL:double 100000.0
+        def i:int 0
+        while (i < n) {
+            def s:EvgBrushStroke (itemAt strokes i)
+            def L:double (to_double ((s.r + s.g) + s.b))
+            if (L < bestL) {
+                bestL = L
+                best = i
+            }
+            i = (i + 1)
+        }
+        def s0:EvgBrushStroke (itemAt strokes best)
+        push cR (to_double s0.r)
+        push cG (to_double s0.g)
+        push cB (to_double s0.b)
+        while ((array_length cR) < k) {
+            def far:double (0.0 - 1.0)
+            def fi:int 0
+            i = 0
+            while (i < n) {
+                def s1:EvgBrushStroke (itemAt strokes i)
+                def dmin:double 1000000.0
+                def j:int 0
+                while (j < (array_length cR)) {
+                    def dr:double ((to_double s1.r) - (itemAt cR j))
+                    def dg:double ((to_double s1.g) - (itemAt cG j))
+                    def db:double ((to_double s1.b) - (itemAt cB j))
+                    def dd:double (((dr * dr) + (dg * dg)) + (db * db))
+                    if (dd < dmin) {
+                        dmin = dd
+                    }
+                    j = (j + 1)
+                }
+                if (dmin > far) {
+                    far = dmin
+                    fi = i
+                }
+                i = (i + 1)
+            }
+            def s2:EvgBrushStroke (itemAt strokes fi)
+            push cR (to_double s2.r)
+            push cG (to_double s2.g)
+            push cB (to_double s2.b)
+        }
+        def assign:[int] (EvgStrokeTracer.zerosI(n))
+        def it:int 0
+        while (it < 8) {
+            i = 0
+            while (i < n) {
+                def s3:EvgBrushStroke (itemAt strokes i)
+                def dmin2:double 1000000.0
+                def j2:int 0
+                while (j2 < k) {
+                    def dr2:double ((to_double s3.r) - (itemAt cR j2))
+                    def dg2:double ((to_double s3.g) - (itemAt cG j2))
+                    def db2:double ((to_double s3.b) - (itemAt cB j2))
+                    def dd2:double (((dr2 * dr2) + (dg2 * dg2)) + (db2 * db2))
+                    if (dd2 < dmin2) {
+                        dmin2 = dd2
+                        set assign i j2
+                    }
+                    j2 = (j2 + 1)
+                }
+                i = (i + 1)
+            }
+            def j3:int 0
+            while (j3 < k) {
+                def sr:double 0.0
+                def sg:double 0.0
+                def sb:double 0.0
+                def sw:double 0.0
+                i = 0
+                while (i < n) {
+                    if ((itemAt assign i) == j3) {
+                        def s4:EvgBrushStroke (itemAt strokes i)
+                        def wgt:double ((s4.length * s4.maxWidth) + 1.0)
+                        sr = (sr + ((to_double s4.r) * wgt))
+                        sg = (sg + ((to_double s4.g) * wgt))
+                        sb = (sb + ((to_double s4.b) * wgt))
+                        sw = (sw + wgt)
+                    }
+                    i = (i + 1)
+                }
+                if (sw > 0.0) {
+                    set cR j3 (sr / sw)
+                    set cG j3 (sg / sw)
+                    set cB j3 (sb / sw)
+                }
+                j3 = (j3 + 1)
+            }
+            it = (it + 1)
+        }
+        i = 0
+        while (i < n) {
+            def s5:EvgBrushStroke (itemAt strokes i)
+            def a:int (itemAt assign i)
+            s5.r = (EvgStrokeTracer.clampByte((itemAt cR a)))
+            s5.g = (EvgStrokeTracer.clampByte((itemAt cG a)))
+            s5.b = (EvgStrokeTracer.clampByte((itemAt cB a)))
+            i = (i + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; 6. fills: greedy set cover with hatch candidates
+    ; ----------------------------------------------------------------------
+
+    fn fillStrokes:void () {
+        def n:int (w * h)
+        def k:int (array_length palR)
+        if (k == 0) {
+            return
+        }
+        inkLabel = (EvgStrokeTracer.zerosI(n))
+        curR = (EvgStrokeTracer.zerosD(n))
+        curG = (EvgStrokeTracer.zerosD(n))
+        curB = (EvgStrokeTracer.zerosD(n))
+        def W1:int (w + 1)
+        bgInteg = (EvgStrokeTracer.zerosD((W1 * (h + 1))))
+        def by:int 0
+        while (by < h) {
+            def rowSum:double 0.0
+            def bx:int 0
+            while (bx < w) {
+                rowSum = (rowSum + (to_double (itemAt bgMask ((by * w) + bx))))
+                set bgInteg (((by + 1) * W1) + (bx + 1)) ((itemAt bgInteg ((by * W1) + (bx + 1))) + rowSum)
+                bx = (bx + 1)
+            }
+            by = (by + 1)
+        }
+        def toBg:[double] (this.edt((EvgStrokeTracer.inverted(bgMask))))
+        bgEdge = (EvgStrokeTracer.zerosI(n))
+        def ei:int 0
+        while (ei < n) {
+            if (((itemAt bgMask ei) == 0) && ((itemAt toBg ei) <= (0.75 * scale))) {
+                set bgEdge ei 1
+            }
+            ei = (ei + 1)
+        }
+        def ci:int 0
+        while (ci < n) {
+            set curR ci bgR
+            set curG ci bgG
+            set curB ci bgB
+            ci = (ci + 1)
+        }
+        ; A colour that is mostly ink is the linework's own antialiasing: its
+        ; few non-ink pixels are left to the ink strokes, not painted as a
+        ; colour of their own.
+        def total:[int] (EvgStrokeTracer.zerosI(k))
+        def inked:[int] (EvgStrokeTracer.zerosI(k))
+        def i:int 0
+        while (i < n) {
+            def lab0:int (itemAt labels i)
+            if ((lab0 >= 0) && ((itemAt bgMask i) == 0)) {
+                set total lab0 ((itemAt total lab0) + 1)
+                if ((itemAt ink i) != 0) {
+                    set inked lab0 ((itemAt inked lab0) + 1)
+                }
+            }
+            i = (i + 1)
+        }
+        def area:[int] (EvgStrokeTracer.zerosI(k))
+        i = 0
+        while (i < n) {
+            def lab:int (itemAt labels i)
+            if ((lab >= 0) && ((itemAt bgMask i) == 0) && ((itemAt ink i) == 0)) {
+                if (((itemAt inked lab) * 5) < ((itemAt total lab) * 2)) {
+                    set area lab ((itemAt area lab) + 1)
+                } {
+                    set inkLabel i 1
+                }
+            }
+            i = (i + 1)
+        }
+        ; order: largest first
+        def order:[int]
+        def used:[int] (EvgStrokeTracer.zerosI(k))
+        def pick:int 0
+        while (pick < k) {
+            def bi:int (0 - 1)
+            def ba:int (0 - 1)
+            def j:int 0
+            while (j < k) {
+                if (((itemAt used j) == 0) && ((itemAt area j) > ba)) {
+                    ba = (itemAt area j)
+                    bi = j
+                }
+                j = (j + 1)
+            }
+            set used bi 1
+            push order bi
+            pick = (pick + 1)
+        }
+        def rank:[int] (EvgStrokeTracer.zerosI(k))
+        i = 0
+        while (i < k) {
+            set rank (itemAt order i) i
+            i = (i + 1)
+        }
+        def li:int 0
+        def layer:int 0
+        def fillStart:int (array_length strokes)
+        def fillList:[EvgBrushStroke]
+        while (li < k) {
+            def lab2:int (itemAt order li)
+            if ((itemAt area lab2) > 0) {
+                def made:int (this.fillLayer((itemAt palR lab2) (itemAt palG lab2) (itemAt palB lab2) layer fillList))
+                if (made > 0) {
+                    layer = (layer + 1)
+                }
+            }
+            li = (li + 1)
+        }
+        ; repair: what the palette layers left wrong, in its own colours
+        def rr:int 0
+        while (rr < options.repairRounds) {
+            def rR:[int]
+            def rG:[int]
+            def rB:[int]
+            this.residualColours(rR rG rB)
+            def q:int 0
+            while (q < (array_length rR)) {
+                def made2:int (this.fillLayer((itemAt rR q) (itemAt rG q) (itemAt rB q) layer fillList))
+                if (made2 > 0) {
+                    layer = (layer + 1)
+                }
+                q = (q + 1)
+            }
+            rr = (rr + 1)
+        }
+        layerCount = layer
+        fillCount = (array_length fillList)
+        ; z-order: fills under the ink
+        def all:[EvgBrushStroke]
+        i = 0
+        while (i < (array_length fillList)) {
+            push all (itemAt fillList i)
+            i = (i + 1)
+        }
+        i = 0
+        while (i < (array_length strokes)) {
+            push all (itemAt strokes i)
+            i = (i + 1)
+        }
+        i = 0
+        while (i < (array_length highlights)) {
+            push all (itemAt highlights i)
+            i = (i + 1)
+        }
+        strokes = all
+        this.note(("fills: " + (to_string layerCount) + " layers, " + (to_string fillCount) + " strokes"))
+    }
+
+    ; One colour, greedily. The value of a candidate stroke is how much
+    ; error it removes from the picture painted so far: sum over the pixels it
+    ; covers of |current - target| - |colour - target|. Ink pixels count zero
+    ; (the ink lies above). Painting over a later, darker colour is free now
+    ; and corrected later, so base colours run long under the details; painting
+    ; over a colour that is already right costs. A stroke is taken while it
+    ; removes more error than strokeCost.
+    fn fillLayer:int (rI:int gI:int bI:int layer:int out:[EvgBrushStroke]) {
+        def n:int (w * h)
+        def cr:double (to_double rI)
+        def cg:double (to_double gI)
+        def cb:double (to_double bI)
+        def eg:[double] (EvgStrokeTracer.zerosD(n))
+        def useful:[int] (EvgStrokeTracer.zerosI(n))
+        def minX:int w
+        def minY:int h
+        def maxX:int 0
+        def maxY:int 0
+        def i:int 0
+        while (i < n) {
+            if ((itemAt bgMask i) == 0) {
+                def neutral:boolean (((itemAt ink i) != 0) || ((itemAt inkLabel i) != 0) || ((itemAt bgEdge i) != 0))
+                if neutral {
+                    set useful i 1
+                } {
+                    def tr0:double (itemAt pr i)
+                    def tg0:double (itemAt pg i)
+                    def tb0:double (itemAt pb i)
+                    def d0r:double ((itemAt curR i) - tr0)
+                    def d0g:double ((itemAt curG i) - tg0)
+                    def d0b:double ((itemAt curB i) - tb0)
+                    def d1r:double (cr - tr0)
+                    def d1g:double (cg - tg0)
+                    def d1b:double (cb - tb0)
+                    def e0:double (sqrt (((d0r * d0r) + (d0g * d0g)) + (d0b * d0b)))
+                    def e1:double (sqrt (((d1r * d1r) + (d1g * d1g)) + (d1b * d1b)))
+                    def gn:double (e0 - e1)
+                    set eg i gn
+                    if (gn > 0.0) {
+                        set useful i 1
+                        def x:int (i - ((idiv i w) * w))
+                        def y:int (idiv i w)
+                        if (x < minX) {
+                            minX = x
+                        }
+                        if (y < minY) {
+                            minY = y
+                        }
+                        if (x > maxX) {
+                            maxX = x
+                        }
+                        if (y > maxY) {
+                            maxY = y
+                        }
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+        if (maxX < minX) {
+            return 0
+        }
+        ; integral image of `useful`, so "is this disc mostly useful" is O(1)
+        def W1:int (w + 1)
+        def integ:[double] (EvgStrokeTracer.zerosD((W1 * (h + 1))))
+        def yy:int 0
+        while (yy < h) {
+            def rowSum:double 0.0
+            def xx:int 0
+            while (xx < w) {
+                rowSum = (rowSum + (to_double (itemAt useful ((yy * w) + xx))))
+                set integ (((yy + 1) * W1) + (xx + 1)) ((itemAt integ ((yy * W1) + (xx + 1))) + rowSum)
+                xx = (xx + 1)
+            }
+            yy = (yy + 1)
+        }
+        def cands:[EvgFillCandidate]
+        def pad:double 2.0
+        def bx0:double ((to_double minX) - pad)
+        def by0:double ((to_double minY) - pad)
+        def bx1:double ((to_double maxX) + pad)
+        def by1:double ((to_double maxY) + pad)
+        def wi:int 0
+        while (wi < (array_length options.fillWidths)) {
+            def bw:double ((itemAt options.fillWidths wi) * scale)
+            def rr:double (bw * 0.5)
+            def ri:int (to_int (rr * 0.8))
+            def ai:int 0
+            while (ai < (array_length options.fillAngles)) {
+                def ang:double (((itemAt options.fillAngles ai) * 3.141592653589793) / 180.0)
+                def ux:double (cos ang)
+                def uy:double (sin ang)
+                def nx:double (0.0 - uy)
+                def ny:double ux
+                def umin:double 1000000.0
+                def umax:double (0.0 - 1000000.0)
+                def nmin:double 1000000.0
+                def nmax:double (0.0 - 1000000.0)
+                def corner:int 0
+                while (corner < 4) {
+                    def cx:double bx0
+                    def cy:double by0
+                    if ((corner == 1) || (corner == 3)) {
+                        cx = bx1
+                    }
+                    if (corner >= 2) {
+                        cy = by1
+                    }
+                    def pu:double ((cx * ux) + (cy * uy))
+                    def pn:double ((cx * nx) + (cy * ny))
+                    if (pu < umin) {
+                        umin = pu
+                    }
+                    if (pu > umax) {
+                        umax = pu
+                    }
+                    if (pn < nmin) {
+                        nmin = pn
+                    }
+                    if (pn > nmax) {
+                        nmax = pn
+                    }
+                    corner = (corner + 1)
+                }
+                def spacing:double rr
+                if (spacing < 1.0) {
+                    spacing = 1.0
+                }
+                def off:double (nmin + (spacing * 0.5))
+                while (off <= nmax) {
+                    def runStart:double 0.0
+                    def inRun:boolean false
+                    def t:double umin
+                    while (t <= (umax + 1.0)) {
+                        def qx:double ((off * nx) + (t * ux))
+                        def qy:double ((off * ny) + (t * uy))
+                        def fits:boolean false
+                        if (t <= umax) {
+                            def ix:int (floor qx)
+                            def iy:int (floor qy)
+                            if ((ix >= ri) && (iy >= ri) && (ix < (w - ri)) && (iy < (h - ri))) {
+                                if (((itemAt bgMask ((iy * w) + ix)) == 0) && ((this.bgShare(ix iy ri)) <= 0.08)) {
+                                    def xa:int (ix - ri)
+                                    def ya:int (iy - ri)
+                                    def xb:int ((ix + ri) + 1)
+                                    def yb:int ((iy + ri) + 1)
+                                    def sum:double ((((itemAt integ ((yb * W1) + xb)) - (itemAt integ ((ya * W1) + xb))) - (itemAt integ ((yb * W1) + xa))) + (itemAt integ ((ya * W1) + xa)))
+                                    def area:double (to_double ((xb - xa) * (yb - ya)))
+                                    if (sum >= (area * 0.8)) {
+                                        fits = true
+                                    }
+                                }
+                            }
+                        }
+                        if (fits && (inRun == false)) {
+                            inRun = true
+                            runStart = t
+                        }
+                        if ((fits == false) && inRun) {
+                            inRun = false
+                            def te:double (t - 1.0)
+                            def cand (new EvgFillCandidate())
+                            cand.x0 = ((off * nx) + (runStart * ux))
+                            cand.y0 = ((off * ny) + (runStart * uy))
+                            cand.x1 = ((off * nx) + (te * ux))
+                            cand.y1 = ((off * ny) + (te * uy))
+                            cand.width = bw
+                            push cands cand
+                        }
+                        t = (t + 1.0)
+                    }
+                    off = (off + spacing)
+                }
+                ai = (ai + 1)
+            }
+            wi = (wi + 1)
+        }
+        ; lazy greedy (gains only fall as the layer is painted)
+        def mark:[int] (EvgStrokeTracer.zerosI(n))
+        def gen:[int]
+        push gen 0
+        def nc:int (array_length cands)
+        def probe (new EvgBrushStroke())
+        def c:int 0
+        while (c < nc) {
+            def cd:EvgFillCandidate (itemAt cands c)
+            this.setFillStroke(probe cd)
+            cd.gain = (this.footGain(probe eg mark gen false cr cg cb))
+            c = (c + 1)
+        }
+        def minGain:double ((options.strokeCost * scale) * scale)
+        def got:double 0.0
+        def made:int 0
+        def going:boolean true
+        while going {
+            def best:int (0 - 1)
+            def bestG:double (0.0 - 1.0)
+            def second:double (0.0 - 1.0)
+            c = 0
+            while (c < nc) {
+                def cd2:EvgFillCandidate (itemAt cands c)
+                if cd2.alive {
+                    if (cd2.gain > bestG) {
+                        second = bestG
+                        bestG = cd2.gain
+                        best = c
+                    } {
+                        if (cd2.gain > second) {
+                            second = cd2.gain
+                        }
+                    }
+                }
+                c = (c + 1)
+            }
+            if ((best < 0) || (bestG < minGain)) {
+                going = false
+            } {
+                def cbest:EvgFillCandidate (itemAt cands best)
+                this.setFillStroke(probe cbest)
+                def g:double (this.footGain(probe eg mark gen false cr cg cb))
+                cbest.gain = g
+                if ((g >= second) && (g >= minGain)) {
+                    this.footGain(probe eg mark gen true cr cg cb)
+                    cbest.alive = false
+                    got = (got + g)
+                    def s (new EvgBrushStroke())
+                    this.setFillStroke(s cbest)
+                    s.kind = "fill"
+                    s.layer = layer
+                    s.r = rI
+                    s.g = gI
+                    s.b = bI
+                    s.gain = g
+                    push out s
+                    made = (made + 1)
+                }
+            }
+        }
+        this.note(("  layer " + (to_string layer) + " " + (EvgBrushStroke.hexOf(rI gI bI)) + ": " + (to_string nc) + " candidates, " + (to_string made) + " strokes, error removed " + (EvgBrushStroke.fmt((got / (scale * scale)) 0))))
+        return made
+    }
+
+    ; Colours of what is still clearly wrong on the fill canvas (ink and
+    ; paper aside). Each connected patch of wrong pixels gets its mean target
+    ; colour; patches of nearly the same colour share a layer. Biggest first.
+    fn residualColours:void (outR:[int] outG:[int] outB:[int]) {
+        def n:int (w * h)
+        def bad:[int] (EvgStrokeTracer.zerosI(n))
+        def i:int 0
+        def lim:double (options.repairError * options.repairError)
+        while (i < n) {
+            if (((itemAt bgMask i) == 0) && ((itemAt ink i) == 0) && ((itemAt inkLabel i) == 0) && ((itemAt bgEdge i) == 0)) {
+                def dr:double ((itemAt curR i) - (itemAt pr i))
+                def dg:double ((itemAt curG i) - (itemAt pg i))
+                def db:double ((itemAt curB i) - (itemAt pb i))
+                if ((((dr * dr) + (dg * dg)) + (db * db)) > lim) {
+                    set bad i 1
+                }
+            }
+            i = (i + 1)
+        }
+        def minPx:int (to_int (((options.strokeCost / options.repairError) * scale) * scale))
+        def gR:[double]
+        def gG:[double]
+        def gB:[double]
+        def gN:[int]
+        def seen:[int] (EvgStrokeTracer.zerosI(n))
+        i = 0
+        while (i < n) {
+            if (((itemAt bad i) != 0) && ((itemAt seen i) == 0)) {
+                def stack:[int]
+                push stack i
+                set seen i 1
+                def sr:double 0.0
+                def sg:double 0.0
+                def sb:double 0.0
+                def cnt:int 0
+                while ((array_length stack) > 0) {
+                    def p:int (itemAt stack ((array_length stack) - 1))
+                    removeLast stack
+                    sr = (sr + (itemAt pr p))
+                    sg = (sg + (itemAt pg p))
+                    sb = (sb + (itemAt pb p))
+                    cnt = (cnt + 1)
+                    def px:int (p - ((idiv p w) * w))
+                    def py:int (idiv p w)
+                    def dy:int (0 - 1)
+                    while (dy <= 1) {
+                        def dx:int (0 - 1)
+                        while (dx <= 1) {
+                            def qx:int (px + dx)
+                            def qy:int (py + dy)
+                            if ((qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                                def q:int ((qy * w) + qx)
+                                if (((itemAt bad q) != 0) && ((itemAt seen q) == 0)) {
+                                    set seen q 1
+                                    push stack q
+                                }
+                            }
+                            dx = (dx + 1)
+                        }
+                        dy = (dy + 1)
+                    }
+                }
+                if (cnt >= minPx) {
+                    def cc:double (to_double cnt)
+                    def mr:double (sr / cc)
+                    def mg:double (sg / cc)
+                    def mb:double (sb / cc)
+                    ; join a group of nearly the same colour
+                    def joined:boolean false
+                    def j:int 0
+                    while (j < (array_length gN)) {
+                        def er:double (mr - (itemAt gR j))
+                        def eg2:double (mg - (itemAt gG j))
+                        def eb:double (mb - (itemAt gB j))
+                        if ((joined == false) && ((((er * er) + (eg2 * eg2)) + (eb * eb)) < 400.0)) {
+                            def tot:double (to_double ((itemAt gN j) + cnt))
+                            def wo:double ((to_double (itemAt gN j)) / tot)
+                            def wn:double (cc / tot)
+                            set gR j (((itemAt gR j) * wo) + (mr * wn))
+                            set gG j (((itemAt gG j) * wo) + (mg * wn))
+                            set gB j (((itemAt gB j) * wo) + (mb * wn))
+                            set gN j ((itemAt gN j) + cnt)
+                            joined = true
+                        }
+                        j = (j + 1)
+                    }
+                    if (joined == false) {
+                        push gR mr
+                        push gG mg
+                        push gB mb
+                        push gN cnt
+                    }
+                }
+            }
+            i = (i + 1)
+        }
+        def k:int (array_length gN)
+        def used:[int] (EvgStrokeTracer.zerosI(k))
+        def pick:int 0
+        while ((pick < k) && (pick < options.repairColors)) {
+            def bi:int 0
+            def bc:int (0 - 1)
+            def c4:int 0
+            while (c4 < k) {
+                if (((itemAt used c4) == 0) && ((itemAt gN c4) > bc)) {
+                    bc = (itemAt gN c4)
+                    bi = c4
+                }
+                c4 = (c4 + 1)
+            }
+            set used bi 1
+            push outR (EvgStrokeTracer.clampByte((itemAt gR bi)))
+            push outG (EvgStrokeTracer.clampByte((itemAt gG bi)))
+            push outB (EvgStrokeTracer.clampByte((itemAt gB bi)))
+            pick = (pick + 1)
+        }
+    }
+
+    fn setFillStroke:void (s:EvgBrushStroke c:EvgFillCandidate) {
+        clear s.px
+        clear s.py
+        s.addPoint(c.x0 c.y0)
+        def dx:double (c.x1 - c.x0)
+        def dy:double (c.y1 - c.y0)
+        if (((dx * dx) + (dy * dy)) >= 0.25) {
+            s.addPoint(c.x1 c.y1)
+        }
+        s.maxWidth = c.width
+        ; a wash stroke: pressed down round, lifted a little thinner
+        s.startWidth = 0.75
+        s.attack = 0.12
+        s.endWidth = 0.55
+        s.release = 0.15
+        s.resample(1.0)
+    }
+
+    sfn inverted:[int] (m:[int]) {
+        def out:[int]
+        def i:int 0
+        while (i < (array_length m)) {
+            if ((itemAt m i) != 0) {
+                push out 0
+            } {
+                push out 1
+            }
+            i = (i + 1)
+        }
+        return out
+    }
+
+    fn bgShare:double (x:int y:int r:int) {
+        def xa:int (x - r)
+        def ya:int (y - r)
+        def xb:int ((x + r) + 1)
+        def yb:int ((y + r) + 1)
+        def W1:int (w + 1)
+        def sum:double ((((itemAt bgInteg ((yb * W1) + xb)) - (itemAt bgInteg ((ya * W1) + xb))) - (itemAt bgInteg ((yb * W1) + xa))) + (itemAt bgInteg ((ya * W1) + xa)))
+        return (sum / (to_double ((xb - xa) * (yb - ya))))
+    }
+
+    ; Sum of eg over the pixels the stroke covers; with apply, paint them in
+    ; the layer colour on the running fill canvas and zero their gain.
+    fn footGain:double (s:EvgBrushStroke eg:[double] mark:[int] gen:[int] apply:boolean cr:double cg:double cb:double) {
+        def g:int ((itemAt gen 0) + 1)
+        set gen 0 g
+        def n:int (array_length s.sx)
+        def total:double 0.0
+        def lastX:double (0.0 - 1000.0)
+        def lastY:double (0.0 - 1000.0)
+        def i:int 0
+        while (i < n) {
+            def x:double (itemAt s.sx i)
+            def y:double (itemAt s.sy i)
+            def rr:double ((s.widthAt((itemAt s.st i))) * 0.5)
+            def gap:double (rr * 0.5)
+            if (gap < 0.7) {
+                gap = 0.7
+            }
+            def dx:double (x - lastX)
+            def dy:double (y - lastY)
+            if ((((dx * dx) + (dy * dy)) >= (gap * gap)) || (i == (n - 1))) {
+                lastX = x
+                lastY = y
+                def ya:int (floor (y - rr))
+                def yb:int (floor (y + rr))
+                def xa:int (floor (x - rr))
+                def xb:int (floor (x + rr))
+                if (ya < 0) {
+                    ya = 0
+                }
+                if (xa < 0) {
+                    xa = 0
+                }
+                if (yb >= h) {
+                    yb = (h - 1)
+                }
+                if (xb >= w) {
+                    xb = (w - 1)
+                }
+                def r2:double (rr * rr)
+                def py:int ya
+                while (py <= yb) {
+                    def cy:double (((to_double py) + 0.5) - y)
+                    def px:int xa
+                    while (px <= xb) {
+                        def cx:double (((to_double px) + 0.5) - x)
+                        if (((cx * cx) + (cy * cy)) <= r2) {
+                            def p:int ((py * w) + px)
+                            if ((itemAt mark p) != g) {
+                                set mark p g
+                                total = (total + (itemAt eg p))
+                                if apply {
+                                    set eg p 0.0
+                                    set curR p cr
+                                    set curG p cg
+                                    set curB p cb
+                                }
+                            }
+                        }
+                        px = (px + 1)
+                    }
+                    py = (py + 1)
+                }
+            }
+            i = (i + 1)
+        }
+        return total
+    }
+
+    ; ----------------------------------------------------------------------
+    ; 7. render and compare
+    ; ----------------------------------------------------------------------
+
+    fn buildCanvas:void () {
+        canvas = (EvgStrokeCanvas.create(w h))
+        canvas.bgR = bgR
+        canvas.bgG = bgG
+        canvas.bgB = bgB
+        canvas.setTarget(pr pg pb)
+        def i:int 0
+        while (i < (array_length strokes)) {
+            canvas.add((itemAt strokes i))
+            i = (i + 1)
+        }
+    }
+
+    fn regionOf:void (c:EvgStrokeCoverage out:[int]) {
+        set out 0 c.x0
+        set out 1 c.y0
+        set out 2 (c.x0 + c.w)
+        set out 3 (c.y0 + c.h)
+    }
+
+    ; Remove every stroke that does not pay for itself: if leaving it out
+    ; raises the error by less than strokeCost, it goes. Cheapest first.
+    fn pruneStrokes:void () {
+        def n:int (array_length canvas.strokes)
+        def cost:double ((options.strokeCost * scale) * scale)
+        def value:[double]
+        def i:int 0
+        while (i < n) {
+            def s:EvgBrushStroke (itemAt canvas.strokes i)
+            push value (s.length * s.maxWidth)
+            i = (i + 1)
+        }
+        def done:[int] (EvgStrokeTracer.zerosI(n))
+        def none (new EvgStrokeCoverage())
+        def reg:[int]
+        push reg 0
+        push reg 0
+        push reg 0
+        push reg 0
+        def step:int 0
+        while (step < n) {
+            ; next cheapest
+            def bi:int (0 - 1)
+            def bv:double 1000000000000.0
+            i = 0
+            while (i < n) {
+                if (((itemAt done i) == 0) && ((itemAt value i) < bv)) {
+                    bv = (itemAt value i)
+                    bi = i
+                }
+                i = (i + 1)
+            }
+            set done bi 1
+            def s2:EvgBrushStroke (itemAt canvas.strokes bi)
+            if s2.alive {
+                def cv:EvgStrokeCoverage (itemAt canvas.covs bi)
+                if (cv.w > 0) {
+                    this.regionOf(cv reg)
+                    def with:double (canvas.regionError((itemAt reg 0) (itemAt reg 1) (itemAt reg 2) (itemAt reg 3) (0 - 1) (0 - 1) none))
+                    def without:double (canvas.regionError((itemAt reg 0) (itemAt reg 1) (itemAt reg 2) (itemAt reg 3) bi (0 - 1) none))
+                    if ((without - with) < cost) {
+                        s2.alive = false
+                        removedByOptimizer = (removedByOptimizer + 1)
+                    }
+                } {
+                    s2.alive = false
+                    removedByOptimizer = (removedByOptimizer + 1)
+                }
+            }
+            step = (step + 1)
+        }
+    }
+
+    ; Ink strokes: try a thinner and a wider brush, keep what matches best.
+    fn tuneInkWidths:void () {
+        def n:int (array_length canvas.strokes)
+        def none (new EvgStrokeCoverage())
+        def factors:[double]
+        push factors 0.8
+        push factors 1.2
+        def i:int 0
+        while (i < n) {
+            def s:EvgBrushStroke (itemAt canvas.strokes i)
+            if (s.alive && (s.kind == "ink")) {
+                def base:double s.maxWidth
+                def cv:EvgStrokeCoverage (itemAt canvas.covs i)
+                def bestF:double 1.0
+                def f:int 0
+                while (f < 2) {
+                    s.maxWidth = (base * (itemAt factors f))
+                    def alt:EvgStrokeCoverage (canvas.coverageOf(s))
+                    def x0:int cv.x0
+                    def y0:int cv.y0
+                    def x1:int (cv.x0 + cv.w)
+                    def y1:int (cv.y0 + cv.h)
+                    if (alt.x0 < x0) {
+                        x0 = alt.x0
+                    }
+                    if (alt.y0 < y0) {
+                        y0 = alt.y0
+                    }
+                    if ((alt.x0 + alt.w) > x1) {
+                        x1 = (alt.x0 + alt.w)
+                    }
+                    if ((alt.y0 + alt.h) > y1) {
+                        y1 = (alt.y0 + alt.h)
+                    }
+                    def eOld:double (canvas.regionError(x0 y0 x1 y1 (0 - 1) (0 - 1) none))
+                    def eNew:double (canvas.regionError(x0 y0 x1 y1 (0 - 1) i alt))
+                    if (eNew < (eOld * 0.995)) {
+                        bestF = (itemAt factors f)
+                        set canvas.covs i alt
+                        cv = alt
+                        base = (base * (itemAt factors f))
+                        widenedByOptimizer = (widenedByOptimizer + 1)
+                    }
+                    s.maxWidth = base
+                    f = (f + 1)
+                }
+                s.maxWidth = base
+            }
+            i = (i + 1)
+        }
+    }
+
+    fn dropDead:void () {
+        def keepS:[EvgBrushStroke]
+        def keepC:[EvgStrokeCoverage]
+        def i:int 0
+        while (i < (array_length canvas.strokes)) {
+            def s:EvgBrushStroke (itemAt canvas.strokes i)
+            if s.alive {
+                push keepS s
+                push keepC (itemAt canvas.covs i)
+            }
+            i = (i + 1)
+        }
+        canvas.strokes = keepS
+        canvas.covs = keepC
+        strokes = keepS
+        inkCount = 0
+        fillCount = 0
+        highlightCount = 0
+        i = 0
+        while (i < (array_length strokes)) {
+            def s2:EvgBrushStroke (itemAt strokes i)
+            if (s2.kind == "ink") {
+                inkCount = (inkCount + 1)
+            }
+            if (s2.kind == "fill") {
+                fillCount = (fillCount + 1)
+            }
+            if (s2.kind == "highlight") {
+                highlightCount = (highlightCount + 1)
+            }
+            i = (i + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; sections and 8. order
+    ; ----------------------------------------------------------------------
+
+    fn sectionOf:string (s:EvgBrushStroke) {
+        def secs:[EvgStrokeSection] options.sections
+        def best:string ""
+        def bestCount:int 0
+        def bestArea:double 1000000000.0
+        def k:int 0
+        while (k < (array_length secs)) {
+            def sec:EvgStrokeSection (itemAt secs k)
+            def count:int 0
+            def n:int (array_length s.sx)
+            def i:int 0
+            while (i < n) {
+                def x:double (((itemAt s.sx i) / scale) + offsetX)
+                def y:double (((itemAt s.sy i) / scale) + offsetY)
+                if (sec.contains(x y)) {
+                    count = (count + 1)
+                }
+                i = (i + 1)
+            }
+            ; most of the stroke inside; the smaller section wins a tie
+            if ((count * 2) > n) {
+                if ((best == "") || ((sec.area()) < bestArea)) {
+                    best = sec.name
+                    bestCount = count
+                    bestArea = (sec.area())
+                }
+            }
+            k = (k + 1)
+        }
+        if (best == "") {
+            return "muu"
+        }
+        return best
+    }
+
+    fn assignSections:void () {
+        def i:int 0
+        while (i < (array_length strokes)) {
+            def s:EvgBrushStroke (itemAt strokes i)
+            s.section = (this.sectionOf(s))
+            i = (i + 1)
+        }
+    }
+
+    fn sectionNames:[string] () {
+        def names:[string]
+        def k:int 0
+        while (k < (array_length options.sections)) {
+            def sec:EvgStrokeSection (itemAt options.sections k)
+            push names sec.name
+            k = (k + 1)
+        }
+        push names "muu"
+        return names
+    }
+
+    ; Append the strokes of `group` to the timeline, nearest-next from the
+    ; current pen position, reversing a stroke when its far end is nearer.
+    fn appendNearest:void (group:[EvgBrushStroke] pen:[double]) {
+        def n:int (array_length group)
+        def used:[int] (EvgStrokeTracer.zerosI(n))
+        def left:int n
+        while (left > 0) {
+            def bi:int (0 - 1)
+            def bd:double 1000000000000.0
+            def brev:boolean false
+            def i:int 0
+            while (i < n) {
+                if ((itemAt used i) == 0) {
+                    def s:EvgBrushStroke (itemAt group i)
+                    def ax:double ((s.startX()) - (itemAt pen 0))
+                    def ay:double ((s.startY()) - (itemAt pen 1))
+                    def da:double ((ax * ax) + (ay * ay))
+                    if (da < bd) {
+                        bd = da
+                        bi = i
+                        brev = false
+                    }
+                    def ex:double ((s.endX()) - (itemAt pen 0))
+                    def ey:double ((s.endY()) - (itemAt pen 1))
+                    def de:double ((ex * ex) + (ey * ey))
+                    if (de < bd) {
+                        bd = de
+                        bi = i
+                        brev = true
+                    }
+                }
+                i = (i + 1)
+            }
+            set used bi 1
+            def chosen:EvgBrushStroke (itemAt group bi)
+            if (brev && ((chosen.pointCount()) > 1)) {
+                chosen.reverse()
+            }
+            push timeline chosen
+            set pen 0 (chosen.endX())
+            set pen 1 (chosen.endY())
+            left = (left - 1)
+        }
+    }
+
+    fn orderStrokes:void () {
+        clear timeline
+        def pen:[double]
+        push pen 0.0
+        push pen 0.0
+        def names:[string] (this.sectionNames())
+        def phase:int 0
+        while (phase < 2) {
+            def wantInk:boolean (phase == 0)
+            if (options.inkFirst == false) {
+                wantInk = (phase == 1)
+            }
+            if wantInk {
+                def si:int 0
+                while (si < (array_length names)) {
+                    def nm:string (itemAt names si)
+                    def group:[EvgBrushStroke]
+                    def i:int 0
+                    while (i < (array_length strokes)) {
+                        def s:EvgBrushStroke (itemAt strokes i)
+                        if ((s.kind == "ink") && (s.section == nm)) {
+                            push group s
+                        }
+                        i = (i + 1)
+                    }
+                    this.appendNearest(group pen)
+                    si = (si + 1)
+                }
+            } {
+                def L:int 0
+                while (L < layerCount) {
+                    def sj:int 0
+                    while (sj < (array_length names)) {
+                        def nm2:string (itemAt names sj)
+                        def group2:[EvgBrushStroke]
+                        def j:int 0
+                        while (j < (array_length strokes)) {
+                            def s2:EvgBrushStroke (itemAt strokes j)
+                            if ((s2.kind == "fill") && (s2.layer == L) && (s2.section == nm2)) {
+                                push group2 s2
+                            }
+                            j = (j + 1)
+                        }
+                        this.appendNearest(group2 pen)
+                        sj = (sj + 1)
+                    }
+                    L = (L + 1)
+                }
+            }
+            phase = (phase + 1)
+        }
+        ; highlights last of all
+        def hl:[EvgBrushStroke]
+        def hi:int 0
+        while (hi < (array_length strokes)) {
+            def sh:EvgBrushStroke (itemAt strokes hi)
+            if (sh.kind == "highlight") {
+                push hl sh
+            }
+            hi = (hi + 1)
+        }
+        this.appendNearest(hl pen)
+        def t:int 0
+        while (t < (array_length timeline)) {
+            def s3:EvgBrushStroke (itemAt timeline t)
+            s3.order = t
+            def num:string (to_string (t + 1))
+            while ((strlen num) < 3) {
+                num = ("0" + num)
+            }
+            s3.id = ("stroke_" + num)
+            t = (t + 1)
+        }
+        ; ink above all fills in z
+        def iz:int 0
+        while (iz < (array_length strokes)) {
+            def s4:EvgBrushStroke (itemAt strokes iz)
+            if (s4.kind == "ink") {
+                s4.layer = layerCount
+            }
+            if (s4.kind == "highlight") {
+                s4.layer = (layerCount + 1)
+            }
+            iz = (iz + 1)
+        }
+    }
+
+    ; ----------------------------------------------------------------------
+    ; statistics
+    ; ----------------------------------------------------------------------
+
+    fn meanError:double (e:double) {
+        return (e / (to_double (w * h)))
+    }
+
+    fn brushPath:double () {
+        def sum:double 0.0
+        def i:int 0
+        while (i < (array_length timeline)) {
+            def s:EvgBrushStroke (itemAt timeline i)
+            sum = (sum + s.length)
+            i = (i + 1)
+        }
+        return (sum / scale)
+    }
+
+    fn penUpTravel:double () {
+        def sum:double 0.0
+        def i:int 1
+        while (i < (array_length timeline)) {
+            def a:EvgBrushStroke (itemAt timeline (i - 1))
+            def b:EvgBrushStroke (itemAt timeline i)
+            def dx:double ((b.startX()) - (a.endX()))
+            def dy:double ((b.startY()) - (a.endY()))
+            sum = (sum + (sqrt ((dx * dx) + (dy * dy))))
+            i = (i + 1)
+        }
+        return (sum / scale)
+    }
+
+    fn colourChanges:int () {
+        def c:int 0
+        def i:int 1
+        while (i < (array_length timeline)) {
+            def a:EvgBrushStroke (itemAt timeline (i - 1))
+            def b:EvgBrushStroke (itemAt timeline i)
+            if ((a.r != b.r) || (a.g != b.g) || (a.b != b.b)) {
+                c = (c + 1)
+            }
+            i = (i + 1)
+        }
+        return c
+    }
+
+    fn colourCount:int () {
+        def seen:[string]
+        def i:int 0
+        while (i < (array_length strokes)) {
+            def s:EvgBrushStroke (itemAt strokes i)
+            def hx:string (s.hex())
+            def found:boolean false
+            def j:int 0
+            while (j < (array_length seen)) {
+                if ((itemAt seen j) == hx) {
+                    found = true
+                }
+                j = (j + 1)
+            }
+            if (found == false) {
+                push seen hx
+            }
+            i = (i + 1)
+        }
+        return (array_length seen)
+    }
+
+    ; ----------------------------------------------------------------------
+    ; export
+    ; ----------------------------------------------------------------------
+
+    fn ox:double (v:double) {
+        return ((v / scale) + offsetX)
+    }
+
+    fn oy:double (v:double) {
+        return ((v / scale) + offsetY)
+    }
+
+    sfn q:string (s:string) {
+        return ("\"" + s + "\"")
+    }
+
+    ; Path data shifted by the output offset (control points included).
+    fn strokePath:string (s:EvgBrushStroke) {
+        if ((offsetX == 0.0) && (offsetY == 0.0)) {
+            return (s.pathData(scale))
+        }
+        def moved:EvgBrushStroke (s.copy())
+        this.shift(moved)
+        return (moved.pathData(scale))
+    }
+
+    fn shift:void (s:EvgBrushStroke) {
+        def i:int 0
+        while (i < (array_length s.px)) {
+            set s.px i ((itemAt s.px i) + (offsetX * scale))
+            set s.py i ((itemAt s.py i) + (offsetY * scale))
+            i = (i + 1)
+        }
+        s.resample(1.0)
+    }
+
+    fn toJson:string (name:string) {
+        def f:string "{\n"
+        f = (f + "  \"name\": " + (EvgStrokeTracer.q(name)) + ",\n")
+        f = (f + "  \"generator\": \"evg StrokeTrace\",\n")
+        f = (f + "  \"units\": \"source px\",\n")
+        f = (f + "  \"viewBox\": [" + (EvgBrushStroke.fmt(offsetX 2)) + ", " + (EvgBrushStroke.fmt(offsetY 2)) + ", " + (to_string srcW) + ", " + (to_string srcH) + "],\n")
+        f = (f + "  \"paper\": " + (EvgStrokeTracer.q((EvgBrushStroke.hexOf((to_int bgR) (to_int bgG) (to_int bgB))))) + ",\n")
+        f = (f + "  \"blend\": \"ink drawn first, lies above the colour wash\",\n")
+        f = (f + "  \"stats\": {")
+        f = (f + "\"strokes\": " + (to_string (array_length timeline)))
+        f = (f + ", \"ink\": " + (to_string inkCount))
+        f = (f + ", \"fill\": " + (to_string fillCount))
+        f = (f + ", \"highlight\": " + (to_string highlightCount))
+        f = (f + ", \"layers\": " + (to_string layerCount))
+        f = (f + ", \"colours\": " + (to_string (this.colourCount())))
+        f = (f + ", \"colourChanges\": " + (to_string (this.colourChanges())))
+        f = (f + ", \"brushPath\": " + (EvgBrushStroke.fmt((this.brushPath()) 1)))
+        f = (f + ", \"penUpTravel\": " + (EvgBrushStroke.fmt((this.penUpTravel()) 1)))
+        f = (f + ", \"meanError\": " + (EvgBrushStroke.fmt((this.meanError(finalError)) 2)))
+        f = (f + ", \"meanErrorBeforeOptimize\": " + (EvgBrushStroke.fmt((this.meanError(initialError)) 2)))
+        f = (f + ", \"strokesBeforeOptimize\": " + (to_string initialStrokes))
+        f = (f + "},\n")
+        ; sections
+        def names:[string] (this.sectionNames())
+        f = (f + "  \"sections\": [\n")
+        def si:int 0
+        def firstSec:boolean true
+        while (si < (array_length names)) {
+            def nm:string (itemAt names si)
+            def ids:string ""
+            def cnt:int 0
+            def t:int 0
+            while (t < (array_length timeline)) {
+                def s:EvgBrushStroke (itemAt timeline t)
+                if (s.section == nm) {
+                    if (cnt > 0) {
+                        ids = (ids + ", ")
+                    }
+                    ids = (ids + (EvgStrokeTracer.q(s.id)))
+                    cnt = (cnt + 1)
+                }
+                t = (t + 1)
+            }
+            if (cnt > 0) {
+                if (firstSec == false) {
+                    f = (f + ",\n")
+                }
+                firstSec = false
+                f = (f + "    {\"name\": " + (EvgStrokeTracer.q(nm)))
+                if (si < (array_length options.sections)) {
+                    def sec:EvgStrokeSection (itemAt options.sections si)
+                    f = (f + ", \"rect\": [" + (EvgBrushStroke.fmt(sec.x0 2)) + ", " + (EvgBrushStroke.fmt(sec.y0 2)) + ", " + (EvgBrushStroke.fmt(sec.x1 2)) + ", " + (EvgBrushStroke.fmt(sec.y1 2)) + "]")
+                }
+                f = (f + ", \"strokes\": [" + ids + "]}")
+            }
+            si = (si + 1)
+        }
+        f = (f + "\n  ],\n")
+        f = (f + "  \"strokes\": [\n")
+        def i:int 0
+        while (i < (array_length timeline)) {
+            def s2:EvgBrushStroke (itemAt timeline i)
+            f = (f + "    " + (this.strokeJson(s2)))
+            if (i < ((array_length timeline) - 1)) {
+                f = (f + ",")
+            }
+            f = (f + "\n")
+            i = (i + 1)
+        }
+        f = (f + "  ]\n}\n")
+        return f
+    }
+
+    fn durationOf:int (s:EvgBrushStroke) {
+        return (to_int (180.0 + ((s.length / scale) * 14.0)))
+    }
+
+    fn strokeJson:string (s:EvgBrushStroke) {
+        def j:string "{"
+        j = (j + "\"id\": " + (EvgStrokeTracer.q(s.id)))
+        j = (j + ", \"kind\": " + (EvgStrokeTracer.q(s.kind)))
+        j = (j + ", \"section\": " + (EvgStrokeTracer.q(s.section)))
+        j = (j + ", \"color\": " + (EvgStrokeTracer.q((s.hex()))))
+        j = (j + ", \"brush\": \"round\"")
+        j = (j + ", \"layer\": " + (to_string s.layer))
+        j = (j + ", \"order\": " + (to_string s.order))
+        j = (j + ", \"path\": " + (EvgStrokeTracer.q((this.strokePath(s)))))
+        j = (j + ", \"widthProfile\": [")
+        def ts:[double]
+        push ts 0.0
+        if ((s.isDab()) == false) {
+            if (s.attack > 0.0) {
+                push ts (s.attack * 0.5)
+                push ts s.attack
+            }
+            push ts 0.5
+            if (s.release > 0.0) {
+                push ts (1.0 - s.release)
+                push ts (1.0 - (s.release * 0.5))
+            }
+            push ts 1.0
+        }
+        def k:int 0
+        while (k < (array_length ts)) {
+            if (k > 0) {
+                j = (j + ", ")
+            }
+            def tv:double (itemAt ts k)
+            j = (j + "{\"t\": " + (EvgBrushStroke.fmt(tv 3)) + ", \"width\": " + (EvgBrushStroke.fmt(((s.widthAt(tv)) / scale) 2)) + "}")
+            k = (k + 1)
+        }
+        j = (j + "]")
+        j = (j + ", \"taper\": {\"start\": " + (EvgStrokeTracer.q((s.startKind()))) + ", \"end\": " + (EvgStrokeTracer.q((s.endKind()))))
+        j = (j + ", \"maxWidth\": " + (EvgBrushStroke.fmt((s.maxWidth / scale) 2)))
+        j = (j + ", \"startWidth\": " + (EvgBrushStroke.fmt(s.startWidth 2)) + ", \"attack\": " + (EvgBrushStroke.fmt(s.attack 2)))
+        j = (j + ", \"endWidth\": " + (EvgBrushStroke.fmt(s.endWidth 2)) + ", \"release\": " + (EvgBrushStroke.fmt(s.release 2)) + "}")
+        j = (j + ", \"opacity\": " + (EvgBrushStroke.fmt(s.opacity 2)))
+        j = (j + ", \"duration\": " + (to_string (this.durationOf(s))))
+        j = (j + "}")
+        return j
+    }
+
+    ; SVG: strokes as filled outlines in z-order. animated = each stroke is
+    ; revealed along its centreline in time order (SMIL), ink first.
+    fn toSvg:string (animated:boolean speed:double) {
+        def vw:string (to_string srcW)
+        def vh:string (to_string srcH)
+        def s:string ("<svg xmlns=\"http://www.w3.org/2000/svg\" viewBox=\"" + (EvgBrushStroke.fmt(offsetX 2)) + " " + (EvgBrushStroke.fmt(offsetY 2)) + " " + vw + " " + vh + "\" width=\"" + (to_string (srcW * 4)) + "\" height=\"" + (to_string (srcH * 4)) + "\">\n")
+        s = (s + "<rect x=\"" + (EvgBrushStroke.fmt(offsetX 2)) + "\" y=\"" + (EvgBrushStroke.fmt(offsetY 2)) + "\" width=\"" + vw + "\" height=\"" + vh + "\" fill=\"" + (EvgBrushStroke.hexOf((to_int bgR) (to_int bgG) (to_int bgB))) + "\"/>\n")
+        ; start times
+        def startAt:[double] (EvgStrokeTracer.zerosD((array_length timeline)))
+        def clock:double 0.3
+        def t:int 0
+        while (t < (array_length timeline)) {
+            def st:EvgBrushStroke (itemAt timeline t)
+            set startAt t clock
+            clock = (clock + (((to_double (this.durationOf(st))) / 1000.0) / speed) + (0.05 / speed))
+            t = (t + 1)
+        }
+        if animated {
+            s = (s + "<defs>\n")
+            def i:int 0
+            while (i < (array_length strokes)) {
+                def sk:EvgBrushStroke (itemAt strokes i)
+                def moved:EvgBrushStroke sk
+                if ((offsetX != 0.0) || (offsetY != 0.0)) {
+                    moved = (sk.copy())
+                    this.shift(moved)
+                }
+                def begin:double (itemAt startAt sk.order)
+                def dur:double (((to_double (this.durationOf(sk))) / 1000.0) / speed)
+                def sw:string (EvgBrushStroke.fmt((((sk.maxWidth / scale) * 1.3) + 0.6) 2))
+                def mid:string ("m" + (to_string sk.order))
+                if ((sk.pointCount()) < 2) {
+                    s = (s + "<mask id=\"" + mid + "\"><circle cx=\"" + (EvgBrushStroke.fmt((this.ox((itemAt sk.px 0))) 2)) + "\" cy=\"" + (EvgBrushStroke.fmt((this.oy((itemAt sk.py 0))) 2)) + "\" r=\"0\" fill=\"#fff\"><animate attributeName=\"r\" from=\"0\" to=\"" + sw + "\" begin=\"" + (EvgBrushStroke.fmt(begin 2)) + "s\" dur=\"" + (EvgBrushStroke.fmt(dur 2)) + "s\" fill=\"freeze\"/></circle></mask>\n")
+                } {
+                    s = (s + "<mask id=\"" + mid + "\"><path d=\"" + (moved.pathData(scale)) + "\" fill=\"none\" stroke=\"#fff\" stroke-width=\"" + sw + "\" stroke-linecap=\"round\" stroke-linejoin=\"round\" pathLength=\"1\" stroke-dasharray=\"1 1\" stroke-dashoffset=\"1\" visibility=\"hidden\"><set attributeName=\"visibility\" to=\"visible\" begin=\"" + (EvgBrushStroke.fmt(begin 2)) + "s\" fill=\"freeze\"/><animate attributeName=\"stroke-dashoffset\" from=\"1\" to=\"0\" begin=\"" + (EvgBrushStroke.fmt(begin 2)) + "s\" dur=\"" + (EvgBrushStroke.fmt(dur 2)) + "s\" fill=\"freeze\"/></path></mask>\n")
+                }
+                i = (i + 1)
+            }
+            s = (s + "</defs>\n")
+        }
+        def i2:int 0
+        while (i2 < (array_length strokes)) {
+            def sk2:EvgBrushStroke (itemAt strokes i2)
+            def moved2:EvgBrushStroke sk2
+            if ((offsetX != 0.0) || (offsetY != 0.0)) {
+                moved2 = (sk2.copy())
+                this.shift(moved2)
+            }
+            s = (s + "<path id=\"" + sk2.id + "\" d=\"" + (moved2.outlineData(scale)) + "\" fill=\"" + (sk2.hex()) + "\"")
+            if animated {
+                s = (s + " mask=\"url(#m" + (to_string sk2.order) + ")\"")
+            }
+            s = (s + "/>\n")
+            i2 = (i2 + 1)
+        }
+        s = (s + "</svg>\n")
+        return s
+    }
+
+    ; The rendered strokes at working resolution.
+    fn renderRaster:RasterBuffer () {
+        canvas.renderAll()
+        def rb (new RasterBuffer())
+        rb.create(w h)
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                rb.setPixel(x y (EvgStrokeTracer.clampByte((itemAt canvas.outR i))) (EvgStrokeTracer.clampByte((itemAt canvas.outG i))) (EvgStrokeTracer.clampByte((itemAt canvas.outB i))) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return rb
+    }
+
+    ; Target | strokes | error heat | centrelines in time order (blue → red).
+    fn compareRaster:RasterBuffer () {
+        canvas.renderAll()
+        def rb (new RasterBuffer())
+        def gap:int 8
+        rb.createWithColor(((w * 4) + (gap * 3)) h 255 255 255 255)
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                def r0:double (itemAt pr i)
+                def g0:double (itemAt pg i)
+                def b0:double (itemAt pb i)
+                def r1:double (itemAt canvas.outR i)
+                def g1:double (itemAt canvas.outG i)
+                def b1:double (itemAt canvas.outB i)
+                rb.setPixel(x y (EvgStrokeTracer.clampByte(r0)) (EvgStrokeTracer.clampByte(g0)) (EvgStrokeTracer.clampByte(b0)) 255)
+                rb.setPixel((x + w + gap) y (EvgStrokeTracer.clampByte(r1)) (EvgStrokeTracer.clampByte(g1)) (EvgStrokeTracer.clampByte(b1)) 255)
+                def dr:double (r1 - r0)
+                def dg:double (g1 - g0)
+                def db:double (b1 - b0)
+                def e:double ((sqrt (((dr * dr) + (dg * dg)) + (db * db))) * 2.0)
+                rb.setPixel((x + ((w + gap) * 2)) y 255 (EvgStrokeTracer.clampByte((255.0 - e))) (EvgStrokeTracer.clampByte((255.0 - e))) 255)
+                ; faint target under the centrelines
+                def L:double (((itemAt lum i) * 0.25) + 191.0)
+                rb.setPixel((x + ((w + gap) * 3)) y (EvgStrokeTracer.clampByte(L)) (EvgStrokeTracer.clampByte(L)) (EvgStrokeTracer.clampByte(L)) 255)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def n:int (array_length timeline)
+        def t:int 0
+        def x0:int ((w + gap) * 3)
+        while (t < n) {
+            def s:EvgBrushStroke (itemAt timeline t)
+            def f:double 0.0
+            if (n > 1) {
+                f = ((to_double t) / (to_double (n - 1)))
+            }
+            def cr:int (EvgStrokeTracer.clampByte((f * 255.0)))
+            def cb:int (EvgStrokeTracer.clampByte(((1.0 - f) * 255.0)))
+            def m:int (array_length s.sx)
+            def k:int 0
+            while (k < m) {
+                def px:int (floor (itemAt s.sx k))
+                def py:int (floor (itemAt s.sy k))
+                if ((px >= 0) && (py >= 0) && (px < w) && (py < h)) {
+                    rb.setPixel((px + x0) py cr 40 cb 255)
+                }
+                k = (k + 1)
+            }
+            ; start dot
+            if (m > 0) {
+                def sx0:int (floor (itemAt s.sx 0))
+                def sy0:int (floor (itemAt s.sy 0))
+                def dy:int (0 - 1)
+                while (dy <= 1) {
+                    def dx:int (0 - 1)
+                    while (dx <= 1) {
+                        def qx:int (sx0 + dx)
+                        def qy:int (sy0 + dy)
+                        if ((qx >= 0) && (qy >= 0) && (qx < w) && (qy < h)) {
+                            rb.setPixel((qx + x0) qy 0 160 0 255)
+                        }
+                        dx = (dx + 1)
+                    }
+                    dy = (dy + 1)
+                }
+            }
+            t = (t + 1)
+        }
+        return rb
+    }
+
+    ; Ink mask (grey), skeleton (red) and posterize labels (palette colours)
+    ; side by side, for tuning.
+    fn debugRaster:RasterBuffer () {
+        def rb (new RasterBuffer())
+        def gap:int 8
+        rb.createWithColor(((w * 2) + gap) h 255 255 255 255)
+        def y:int 0
+        while (y < h) {
+            def x:int 0
+            while (x < w) {
+                def i:int ((y * w) + x)
+                if ((itemAt ink i) != 0) {
+                    rb.setPixel(x y 150 150 150 255)
+                }
+                if ((array_length skel) == (w * h)) {
+                    if ((itemAt skel i) != 0) {
+                        rb.setPixel(x y 220 0 0 255)
+                    }
+                }
+                def lab:int (itemAt labels i)
+                if (((itemAt bgMask i) == 0) && (lab >= 0)) {
+                    rb.setPixel((x + w + gap) y (itemAt palR lab) (itemAt palG lab) (itemAt palB lab) 255)
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return rb
+    }
+}
