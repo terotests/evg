@@ -1452,15 +1452,9 @@ class EvgSceneModel {
             ; roundness upP / loP (0.5 round … 1.2 flat-pointed); the
             ; lower lid line's width lowW; wings past the corners wing0 /
             ; wing1 (in w) at angle wingA
-            o.param("model" 0.0 0.0 5)
+            EvgSceneModel.declareApertureEdges(o (0.0 - 1.0) 1.0 0.6 0.2)
             o.param("cornerL" 0.0 0.1 4)
             o.param("cornerR" 0.0 0.1 4)
-            o.param("upA" (0.0 - 1.0) 0.1 4)
-            o.param("upB" 0.0 0.1 4)
-            o.param("upP" 0.6 0.08 4)
-            o.param("loA" 1.0 0.1 4)
-            o.param("loB" 0.0 0.1 4)
-            o.param("loP" 0.6 0.08 4)
             o.param("lowW" 0.4 0.1 4)
             o.param("wing0" 0.0 0.06 4)
             o.param("wing1" 0.0 0.06 4)
@@ -1763,6 +1757,10 @@ class EvgSceneModel {
         o.param("curl" 0.0 0.4 1)
         o.param("tongueA" 0.0 5.0 1)
         o.param("tongueTip" 0.85 0.08 1)
+        ; model 1: the opening as an aperture between the corners (the
+        ; corner line is the axis; heights in half its length); shut, the
+        ; lower edge comes up to the upper one
+        EvgSceneModel.declareApertureEdges(o 0.2 0.8 1.0 0.9)
     }
 
     ; The contour as a structural line: an ink stroke along the whole
@@ -1793,17 +1791,84 @@ class EvgSceneModel {
         return ((o.get("ink")) < 0.3)
     }
 
-    sfn isLidKey:boolean (key:string) {
+    ; ---- The aperture: a shared mechanism for every opening ----
+    ; An opening between two edge curves that share two end points (the
+    ; corners, landmarks), closing toward a meeting line, masking the
+    ; components inside it. The eye (lids, iris, pupil, shine) and the
+    ; mouth (lips, tongue) are both built from it; only the frame they
+    ; sit in differs: a centred frame (cx, cy, w, h, tilt) or a corner
+    ; frame (x0, y0) → (x1, y1). Edge parameters, in units of H:
+    ; corner heights cornerL / cornerR, each edge's height upA / loA,
+    ; skew upB / loB (the peak toward one corner), roundness upP / loP
+    ; (0.5 round … 1 a parabola … 1.5 flat-pointed), and meet, where the
+    ; edges meet when shut (0 at the lower edge, 1 at the upper one).
+    sfn isApertureKey:boolean (key:string) {
         return ((key == "cornerL") || (key == "cornerR") || (key == "upA") || (key == "upB") || (key == "upP") || (key == "loA") || (key == "loB") || (key == "loP") || (key == "lowW") || (key == "wing0") || (key == "wing1") || (key == "wingA"))
     }
 
-    ; the structural eye's two lids at s = u / w in -1..1, in the eye frame
-    ; (source px): [upper v, lower v] with the opening op applied (the
-    ; lids meet a fifth of the way up from the lower one)
-    sfn eyeLids:[double] (o:EvgSceneObject s:double op:double) {
-        def h:double (o.get("h"))
+    sfn isApertureType:boolean (t:string) {
+        return ((t == "eye") || (t == "mouth") || (t == "muzzle"))
+    }
+
+    sfn declareApertureEdges:void (o:EvgSceneObject upA:double loA:double p:double meet:double) {
+        o.param("model" 0.0 0.0 5)
+        o.param("upA" upA 0.1 4)
+        o.param("upB" 0.0 0.1 4)
+        o.param("upP" p 0.08 4)
+        o.param("loA" loA 0.1 4)
+        o.param("loB" 0.0 0.1 4)
+        o.param("loP" p 0.08 4)
+        o.param("meet" meet 0.0 5)
+    }
+
+    sfn getOr:double (o:EvgSceneObject key:string d:double) {
+        if (o.has(key)) {
+            return (o.get(key))
+        }
+        return d
+    }
+
+    ; [ox, oy, cos, sin, L, H]: origin, axis, half-length along it and
+    ; the unit across it (source px)
+    sfn apFrame:[double] (o:EvgSceneObject) {
+        def out:[double]
+        if (o.has("x0")) {
+            def sm:double (EvgSceneModel.getOr(o "smile" 0.0))
+            def x0:double (o.get("x0"))
+            def y0:double ((o.get("y0")) - sm)
+            def x1:double (o.get("x1"))
+            def y1:double ((o.get("y1")) - sm)
+            def dx:double (x1 - x0)
+            def dy:double (y1 - y0)
+            def len:double (EvgSceneModel.atLeastD((sqrt ((dx * dx) + (dy * dy))) 0.001))
+            push out ((x0 + x1) * 0.5)
+            push out ((y0 + y1) * 0.5)
+            push out (dx / len)
+            push out (dy / len)
+            push out (len * 0.5)
+            push out (len * 0.5)
+            return out
+        }
+        push out (o.get("cx"))
+        push out (o.get("cy"))
+        push out (cos (EvgSceneModel.rad((o.get("tilt")))))
+        push out (sin (EvgSceneModel.rad((o.get("tilt")))))
+        push out (EvgSceneModel.atLeastD((o.get("w")) 0.01))
+        push out (o.get("h"))
+        return out
+    }
+
+    ; the two edges at s = u / L in -1..1: [upper v, lower v] (px, v
+    ; across the axis) with the opening op applied
+    sfn apEdges:[double] (o:EvgSceneObject s:double op:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        return (EvgSceneModel.apEdgesIn(o fr s op))
+    }
+
+    sfn apEdgesIn:[double] (o:EvgSceneObject fr:[double] s:double op:double) {
+        def h:double (itemAt fr 5)
         def sc:double (EvgSceneModel.clampD(s (0.0 - 1.0) 1.0))
-        def lin:double (((o.get("cornerL")) * ((1.0 - sc) * 0.5)) + ((o.get("cornerR")) * ((1.0 + sc) * 0.5)))
+        def lin:double (((EvgSceneModel.getOr(o "cornerL" 0.0)) * ((1.0 - sc) * 0.5)) + ((EvgSceneModel.getOr(o "cornerR" 0.0)) * ((1.0 + sc) * 0.5)))
         def base:double (EvgSceneModel.atLeastD((1.0 - (sc * sc)) 0.0))
         def up:double (lin + (((o.get("upA")) * (EvgSceneModel.powD(base (EvgSceneModel.clampD((o.get("upP")) 0.3 1.5))))) * (1.0 + ((EvgSceneModel.clampD((o.get("upB")) (0.0 - 0.9) 0.9)) * sc))))
         def lo:double (lin + (((o.get("loA")) * (EvgSceneModel.powD(base (EvgSceneModel.clampD((o.get("loP")) 0.3 1.5))))) * (1.0 + ((EvgSceneModel.clampD((o.get("loB")) (0.0 - 0.9) 0.9)) * sc))))
@@ -1812,12 +1877,20 @@ class EvgSceneModel {
             lo = mid0
             up = mid0
         }
-        def m:double (lo + (0.2 * (up - lo)))
-        def opc:double (EvgSceneModel.clampD(op 0.0 1.0))
+        def m:double (lo + ((EvgSceneModel.clampD((EvgSceneModel.getOr(o "meet" 0.2)) 0.0 1.0)) * (up - lo)))
+        def opc:double (EvgSceneModel.clampD(op 0.0 2.0))
         def out:[double]
         push out ((m + (opc * (up - m))) * h)
         push out ((m + (opc * (lo - m))) * h)
         return out
+    }
+
+    ; the opening a mouth or an eye is at now
+    sfn apOpen:double (o:EvgSceneObject) {
+        if (o.type == "eye") {
+            return (EvgSceneModel.clampD((o.get("open")) 0.04 1.0))
+        }
+        return (EvgSceneModel.clampD((EvgSceneModel.getOr(o "open" 1.0)) 0.02 2.0))
     }
 
     sfn powD:double (b:double e:double) {
@@ -1834,135 +1907,216 @@ class EvgSceneModel {
         return (((1.0 - t2) * b) + ((t2 * b) * b))
     }
 
-    ; pull each point of a stroke into the structural eye's opening:
-    ; across (v) between the two lids, along (u) between the corners
-    sfn clampLids:void (s:EvgBrushStroke o:EvgSceneObject op:double sc:double) {
-        def cx:double (o.get("cx"))
-        def cy:double (o.get("cy"))
-        def w:double (EvgSceneModel.atLeastD((o.get("w")) 0.01))
-        def ca:double (cos (EvgSceneModel.rad((o.get("tilt")))))
-        def sa:double (sin (EvgSceneModel.rad((o.get("tilt")))))
+    ; the mask: pull each point of a stroke into the opening, across (v)
+    ; between the two edges, along (u) between the corners
+    sfn apClamp:void (s:EvgBrushStroke o:EvgSceneObject op:double sc:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def ox:double (itemAt fr 0)
+        def oy:double (itemAt fr 1)
+        def ca:double (itemAt fr 2)
+        def sa:double (itemAt fr 3)
+        def w:double (itemAt fr 4)
         def i:int 0
         while (i < (array_length s.px)) {
-            def dx:double (((itemAt s.px i) / sc) - cx)
-            def dy:double (((itemAt s.py i) / sc) - cy)
-            def u:double (EvgSceneModel.clampD(((dx * ca) + (dy * sa)) (0.0 - (w * 0.98)) (w * 0.98)))
+            def dx:double (((itemAt s.px i) / sc) - ox)
+            def dy:double (((itemAt s.py i) / sc) - oy)
+            def u:double (EvgSceneModel.clampD(((dx * ca) + (dy * sa)) (0.0 - (w * 0.96)) (w * 0.96)))
             def v:double ((dy * ca) - (dx * sa))
-            def lv:[double] (EvgSceneModel.eyeLids(o (u / w) op))
+            def lv:[double] (EvgSceneModel.apEdgesIn(o fr (u / w) op))
             def gap:double (((itemAt lv 1) - (itemAt lv 0)) * 0.03)
             v = (EvgSceneModel.clampD(v ((itemAt lv 0) + gap) ((itemAt lv 1) - gap)))
-            set s.px i ((cx + ((u * ca) - (v * sa))) * sc)
-            set s.py i ((cy + ((u * sa) + (v * ca))) * sc)
+            set s.px i ((ox + ((u * ca) - (v * sa))) * sc)
+            set s.py i ((oy + ((u * sa) + (v * ca))) * sc)
             i = (i + 1)
         }
         s.resample(1.0)
     }
 
-    ; inside measure for the structural eye: <= 1 inside the opening
-    sfn lidQ:double (o:EvgSceneObject u:double v:double op:double) {
-        def w:double (EvgSceneModel.atLeastD((o.get("w")) 0.01))
-        def s:double (u / w)
+    ; inside measure of the opening at (u, v) in its frame: <= 1 inside
+    sfn apQ:double (o:EvgSceneObject u:double v:double op:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def s:double (u / (itemAt fr 4))
         if ((s >= 1.0) || (s <= (0.0 - 1.0))) {
             return ((s * s) + 1.0)
         }
-        def lv:[double] (EvgSceneModel.eyeLids(o s op))
+        def lv:[double] (EvgSceneModel.apEdgesIn(o fr s op))
         def half:double (((itemAt lv 1) - (itemAt lv 0)) * 0.5)
         if (half < 0.0001) {
             return 2.0
         }
         def c:double (((itemAt lv 1) + (itemAt lv 0)) * 0.5)
         def d:double ((v - c) / half)
-        return (EvgSceneModel.atLeastD((d * d) (s * s * 0.0)))
+        return (d * d)
     }
 
-    sfn eyePoint:void (st:EvgBrushStroke o:EvgSceneObject u:double v:double sc:double) {
-        def ca:double (cos (EvgSceneModel.rad((o.get("tilt")))))
-        def sa:double (sin (EvgSceneModel.rad((o.get("tilt")))))
-        st.addPoint((((o.get("cx")) + ((u * ca) - (v * sa))) * sc) (((o.get("cy")) + ((u * sa) + (v * ca))) * sc))
+    sfn apPoint:void (st:EvgBrushStroke fr:[double] u:double v:double sc:double) {
+        def ca:double (itemAt fr 2)
+        def sa:double (itemAt fr 3)
+        st.addPoint((((itemAt fr 0) + ((u * ca) - (v * sa))) * sc) (((itemAt fr 1) + ((u * sa) + (v * ca))) * sc))
     }
 
-    sfn buildEyeLids:void (o:EvgSceneObject sc:double) {
-        def w:double (o.get("w"))
-        def op:double (EvgSceneModel.clampD((o.get("open")) 0.04 1.0))
-        def h:double (o.get("h"))
-        def n:int 24
-        ; the opening: the upper lid left → right, the lower one back
+    ; the opening as a closed stroke: the upper edge corner L → corner R
+    ; (points 0 … n), the lower one back
+    sfn apOutline:EvgBrushStroke (o:EvgSceneObject op:double n:int sc:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def w:double (itemAt fr 4)
         def ap (new EvgBrushStroke())
         ap.closed = true
         def k:int 0
         while (k <= n) {
             def s:double ((((to_double k) / (to_double n)) * 2.0) - 1.0)
-            def lv:[double] (EvgSceneModel.eyeLids(o s op))
-            EvgSceneModel.eyePoint(ap o (s * w) (itemAt lv 0) sc)
+            def lv:[double] (EvgSceneModel.apEdgesIn(o fr s op))
+            EvgSceneModel.apPoint(ap fr (s * w) (itemAt lv 0) sc)
             k = (k + 1)
         }
         k = (n - 1)
         while (k >= 1) {
             def s2:double ((((to_double k) / (to_double n)) * 2.0) - 1.0)
-            def lv2:[double] (EvgSceneModel.eyeLids(o s2 op))
-            EvgSceneModel.eyePoint(ap o (s2 * w) (itemAt lv2 1) sc)
+            def lv2:[double] (EvgSceneModel.apEdgesIn(o fr s2 op))
+            EvgSceneModel.apPoint(ap fr (s2 * w) (itemAt lv2 1) sc)
             k = (k - 1)
         }
         ap.resample(1.0)
-        push o.parts ap
+        return ap
+    }
+
+    ; a line along one edge (0 upper, 1 lower), corner to corner, each
+    ; end lifted across the axis by curl (px) over its outer fifth
+    sfn apEdgeLine:EvgBrushStroke (o:EvgSceneObject op:double which:int curl:double n:int sc:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def w:double (itemAt fr 4)
+        def ln (new EvgBrushStroke())
+        def k:int 0
+        while (k <= n) {
+            def s:double ((((to_double k) / (to_double n)) * 2.0) - 1.0)
+            def lv:[double] (EvgSceneModel.apEdgesIn(o fr s op))
+            def t:double ((s + 1.0) * 0.5)
+            def e:double 0.0
+            if (t < 0.2) {
+                e = ((0.2 - t) / 0.2)
+            }
+            if (t > 0.8) {
+                e = ((t - 0.8) / 0.2)
+            }
+            EvgSceneModel.apPoint(ln fr (s * w) ((itemAt lv which) - ((curl * e) * e)) sc)
+            k = (k + 1)
+        }
+        ln.resample(1.0)
+        return ln
+    }
+
+    ; a corner of the opening (0 L, 1 R) in source px
+    sfn apCorner:[double] (o:EvgSceneObject side:int) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def s:double 1.0
+        if (side == 0) {
+            s = (0.0 - 1.0)
+        }
+        def lv:[double] (EvgSceneModel.apEdgesIn(o fr s 1.0))
+        def u:double (s * (itemAt fr 4))
+        def v:double (itemAt lv 0)
+        def out:[double]
+        push out ((itemAt fr 0) + ((u * (itemAt fr 2)) - (v * (itemAt fr 3))))
+        push out ((itemAt fr 1) + ((u * (itemAt fr 3)) + (v * (itemAt fr 2))))
+        return out
+    }
+
+    ; a component inside the opening (iris, tongue): any stroke masked by
+    ; the object's opening, whichever model the opening is
+    sfn clampIntoOpening:void (s:EvgBrushStroke o:EvgSceneObject sc:double) {
+        if ((o.get("model")) > 0.5) {
+            EvgSceneModel.apClamp(s o (EvgSceneModel.apOpen(o)) sc)
+            return
+        }
+        def an:[double] (EvgSceneModel.anchorsOf(o))
+        EvgSceneModel.clampIntoMouth(s (itemAt an 0) (itemAt an 1) (itemAt an 2) (itemAt an 3) (itemAt an 4) (itemAt an 5) (itemAt an 6) (itemAt an 7) sc)
+    }
+
+    sfn buildEyeLids:void (o:EvgSceneObject sc:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def w:double (o.get("w"))
+        def op:double (EvgSceneModel.apOpen(o))
+        def h:double (o.get("h"))
+        def n:int 24
+        push o.parts (EvgSceneModel.apOutline(o op n sc))
         ; iris, pupil, shine: their own shapes, masked by the opening
         def ir:double (o.get("iris"))
         def pr:double (o.get("pupil"))
         def gu:double (((o.get("gazeX")) * w) * 0.6)
         def gv:double (((o.get("gazeY")) * h) * 0.6)
-        def ca:double (cos (EvgSceneModel.rad((o.get("tilt")))))
-        def sa:double (sin (EvgSceneModel.rad((o.get("tilt")))))
+        def ca:double (itemAt fr 2)
+        def sa:double (itemAt fr 3)
         def ix:double ((o.get("cx")) + ((gu * ca) - (gv * sa)))
         def iy:double ((o.get("cy")) + ((gu * sa) + (gv * ca)))
         def iris:EvgBrushStroke (EvgSceneModel.loop(ix iy ir ir 1.0 1.0 0.0 32 sc))
-        EvgSceneModel.clampLids(iris o op sc)
+        EvgSceneModel.apClamp(iris o op sc)
         push o.parts iris
         def sl:double (EvgSceneModel.clampD((o.get("slit")) 0.0 1.0))
         def prx:double (EvgSceneModel.atLeastD((pr * (1.0 - (0.75 * sl))) 0.15))
         def pry:double (EvgSceneModel.atLeastD((EvgSceneModel.minD((pr * (1.0 + (1.5 * sl))) (ir * 0.95))) prx))
         def pupil:EvgBrushStroke (EvgSceneModel.loop(ix iy prx pry 1.0 1.0 (o.get("tilt")) 24 sc))
-        EvgSceneModel.clampLids(pupil o op sc)
+        EvgSceneModel.apClamp(pupil o op sc)
         push o.parts pupil
         def shr:double (EvgSceneModel.atLeastD((ir * (o.get("shine"))) 0.2))
         def shine:EvgBrushStroke (EvgSceneModel.loop((ix + (ir * (o.get("shineX")))) (iy + (ir * (o.get("shineY")))) shr shr 1.0 1.0 0.0 12 sc))
-        EvgSceneModel.clampLids(shine o op sc)
+        EvgSceneModel.apClamp(shine o op sc)
         push o.parts shine
-        ; the upper lid line along the upper lid, with a wing past each
-        ; corner (outward and up)
+        ; the upper edge line, with a wing past each corner (outward and up)
         def lid (new EvgBrushStroke())
         def wa:double (EvgSceneModel.rad((EvgSceneModel.clampD((o.get("wingA")) 0.0 80.0))))
         def w0:double ((EvgSceneModel.clampD((o.get("wing0")) 0.0 0.6)) * w)
         def w1:double ((EvgSceneModel.clampD((o.get("wing1")) 0.0 0.6)) * w)
-        def l0:[double] (EvgSceneModel.eyeLids(o (0.0 - 1.0) op))
-        def l1:[double] (EvgSceneModel.eyeLids(o 1.0 op))
+        def l0:[double] (EvgSceneModel.apEdgesIn(o fr (0.0 - 1.0) op))
+        def l1:[double] (EvgSceneModel.apEdgesIn(o fr 1.0 op))
         if (w0 > 0.05) {
-            EvgSceneModel.eyePoint(lid o ((0.0 - w) - (w0 * (cos wa))) ((itemAt l0 0) - (w0 * (sin wa))) sc)
+            EvgSceneModel.apPoint(lid fr ((0.0 - w) - (w0 * (cos wa))) ((itemAt l0 0) - (w0 * (sin wa))) sc)
         }
-        k = 0
+        def k:int 0
         while (k <= n) {
             def s3:double ((((to_double k) / (to_double n)) * 2.0) - 1.0)
-            def lv3:[double] (EvgSceneModel.eyeLids(o s3 op))
-            EvgSceneModel.eyePoint(lid o (s3 * w) (itemAt lv3 0) sc)
+            def lv3:[double] (EvgSceneModel.apEdgesIn(o fr s3 op))
+            EvgSceneModel.apPoint(lid fr (s3 * w) (itemAt lv3 0) sc)
             k = (k + 1)
         }
         if (w1 > 0.05) {
-            EvgSceneModel.eyePoint(lid o (w + (w1 * (cos wa))) ((itemAt l1 0) - (w1 * (sin wa))) sc)
+            EvgSceneModel.apPoint(lid fr (w + (w1 * (cos wa))) ((itemAt l1 0) - (w1 * (sin wa))) sc)
         }
         lid.resample(1.0)
         EvgSceneModel.taper(lid ((o.get("lid")) * sc) 0.35 0.25 0.35 0.25)
         push o.parts lid
-        ; the lower lid line
-        def low (new EvgBrushStroke())
-        k = 0
-        while (k <= n) {
-            def s4:double ((((to_double k) / (to_double n)) * 2.0) - 1.0)
-            def lv4:[double] (EvgSceneModel.eyeLids(o s4 op))
-            EvgSceneModel.eyePoint(low o (s4 * w) (itemAt lv4 1) sc)
-            k = (k + 1)
-        }
-        low.resample(1.0)
+        ; the lower edge line
+        def low:EvgBrushStroke (EvgSceneModel.apEdgeLine(o op 1 0.0 n sc))
         EvgSceneModel.taper(low ((EvgSceneModel.atLeastD((o.get("lowW")) 0.15)) * sc) 0.2 0.3 0.2 0.3)
         push o.parts low
+    }
+
+    ; the mouth as an aperture: the opening, the tongue masked by it, the
+    ; lip line along the upper edge, the cheek branches from the corners
+    ; (the same five parts as the quadratic mouth)
+    sfn buildMouthAperture:void (o:EvgSceneObject sc:double) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def op:double (EvgSceneModel.apOpen(o))
+        def w:double (itemAt fr 4)
+        def sm:double (o.get("smile"))
+        push o.parts (EvgSceneModel.apOutline(o op 6 sc))
+        def ts:double (EvgSceneModel.clampD((o.get("tongueX")) (0.0 - 0.9) 0.9))
+        def lv:[double] (EvgSceneModel.apEdgesIn(o fr ts op))
+        def tv:double ((itemAt lv 0) + (((itemAt lv 1) - (itemAt lv 0)) * (o.get("tongueY"))))
+        def tu:double (ts * w)
+        def tcx:double ((itemAt fr 0) + ((tu * (itemAt fr 2)) - (tv * (itemAt fr 3))))
+        def tcy:double ((itemAt fr 1) + ((tu * (itemAt fr 3)) + (tv * (itemAt fr 2))))
+        def ang:double (((atan2 (itemAt fr 3) (itemAt fr 2)) * (180.0 / 3.141592653589793)) + (o.get("tongueA")))
+        def tongue:EvgBrushStroke (EvgSceneModel.loop(tcx tcy (o.get("tongueW")) (o.get("tongueH")) 1.1 (EvgSceneModel.clampD((o.get("tongueTip")) 0.3 1.6)) ang 12 sc))
+        EvgSceneModel.apClamp(tongue o op sc)
+        push o.parts tongue
+        def curl:double (EvgSceneModel.clampD((o.get("curl")) (0.0 - 0.8) 0.8))
+        def lip:EvgBrushStroke (EvgSceneModel.apEdgeLine(o op 0 curl 8 sc))
+        EvgSceneModel.taper(lip ((o.get("lip")) * sc) 0.25 0.25 0.25 0.25)
+        push o.parts lip
+        def c0:[double] (EvgSceneModel.apCorner(o 0))
+        def c1:[double] (EvgSceneModel.apCorner(o 1))
+        push o.parts (EvgSceneModel.branch((itemAt c0 0) (itemAt c0 1) (o.get("cheekLX")) ((o.get("cheekLY")) - (sm * 0.5)) (o.get("lip")) sc))
+        push o.parts (EvgSceneModel.branch((itemAt c1 0) (itemAt c1 1) (o.get("cheekRX")) ((o.get("cheekRY")) - (sm * 0.5)) (o.get("lip")) sc))
     }
 
     ; types whose bands are all one drawing operation
@@ -3593,6 +3747,10 @@ class EvgSceneModel {
     }
 
     sfn buildMouth:void (o:EvgSceneObject sc:double) {
+        if ((o.get("model")) > 0.5) {
+            EvgSceneModel.buildMouthAperture(o sc)
+            return
+        }
         def an:[double] (EvgSceneModel.anchorsOf(o))
         def x0:double (itemAt an 0)
         def y0:double (itemAt an 1)
@@ -3794,6 +3952,15 @@ class EvgSceneModel {
         def sl:double ((EvgSceneModel.clampD((o.get("skewL")) (0.0 - 0.3) 0.3)) * len)
         def mx:double ((x0 + x1) * 0.5)
         def my:double ((y0 + y1) * 0.5)
+        if ((EvgSceneModel.getOr(o "model" 0.0)) > 0.5) {
+            ; the aperture's edges as quadratic controls: twice the edge
+            ; height at the middle
+            def lv:[double] (EvgSceneModel.apEdges(o 0.0 (EvgSceneModel.apOpen(o))))
+            up = ((itemAt lv 0) * 2.0)
+            lo = (((itemAt lv 1) - (itemAt lv 0)) * 2.0)
+            su = 0.0
+            sl = 0.0
+        }
         def out:[double]
         push out x0
         push out y0

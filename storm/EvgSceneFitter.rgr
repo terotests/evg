@@ -404,8 +404,9 @@ class EvgSceneFitter {
             }
             i = (i + 1)
         }
-        ; a line takes the darker half of what it covers, the white of an eye
-        ; and a shine the lighter half: a thin stroke a
+        ; a line and an opening's cavity (the inside of a mouth) take the
+        ; darker half of what they cover, the white of an eye and a shine
+        ; the lighter half: a thin stroke a
         ; pixel off its edge must not turn into the colour beside it
         def lum:[double] (EvgStrokeTracer.zerosD(ns))
         i = 0
@@ -424,7 +425,8 @@ class EvgSceneFitter {
             while (lp < (array_length lo.parts)) {
                 def nmL:string (itemAt lo.partNames lp)
                 def light:boolean ((nmL == "sclera") || (nmL == "shine"))
-                if ((EvgSceneModel.isLinePart(lo lp)) || light) {
+                def cavity:boolean (nmL == "inside")
+                if ((EvgSceneModel.isLinePart(lo lp)) || light || cavity) {
                     def idx0:int (lo.first + lp)
                     set isLine idx0 1
                     if light {
@@ -1015,7 +1017,11 @@ class EvgSceneFitter {
             def fk:int (itemAt o.fits k)
             if ((fk == 1) || ((fk == 2) && detail) || ((fk == 3) && material) || ((fk == 4) && faceRound)) {
                 def key:string (itemAt o.keys k)
-                if ((o.type == "eye") && (EvgSceneModel.isLidKey(key)) && ((o.get("model")) < 0.5)) {
+                if ((EvgSceneModel.isApertureType(o.type)) && (EvgSceneModel.isApertureKey(key)) && ((o.get("model")) < 0.5)) {
+                    k = (k + 1)
+                    continue
+                }
+                if ((o.type != "eye") && (EvgSceneModel.isApertureType(o.type)) && ((o.get("model")) > 0.5) && ((key == "upper") || (key == "lower") || (key == "skewU") || (key == "skewL"))) {
                     k = (k + 1)
                     continue
                 }
@@ -3465,8 +3471,8 @@ class EvgSceneFitter {
             i = 0
             while (i < (array_length idx)) {
                 def eo:EvgSceneObject (itemAt scene.objects (itemAt idx i))
-                if (eo.type == "eye") {
-                    this.tryEyeModel((itemAt idx i))
+                if (EvgSceneModel.isApertureType(eo.type)) {
+                    this.tryApertureModel((itemAt idx i))
                 }
                 i = (i + 1)
             }
@@ -3786,13 +3792,36 @@ class EvgSceneFitter {
     ; extra painted part, is lowest is kept. The whole model is replaced,
     ; not only its parameters.
 
-    fn eyeBox:[int] (o:EvgSceneObject) {
-        def cx:double (o.get("cx"))
-        def cy:double (o.get("cy"))
-        def ow:double (o.get("w"))
-        def oh:double (o.get("h"))
-        def rx:double ((ow * 1.9) + 1.0)
-        def ry:double ((oh * 3.0) + 1.0)
+    ; the opening's extent in its frame, from the opening part as built
+    ; now (whichever model): [half along, half across]
+    fn apExtent:[double] (o:EvgSceneObject) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def um:double 0.0
+        def vm:double 0.0
+        if ((array_length o.parts) > 0) {
+            def ap:EvgBrushStroke (itemAt o.parts 0)
+            def i:int 0
+            while (i < (array_length ap.px)) {
+                def dx:double (((itemAt ap.px i) / scale) - (itemAt fr 0))
+                def dy:double (((itemAt ap.py i) / scale) - (itemAt fr 1))
+                um = (EvgSceneFitter.maxD(um (EvgSceneFitter.absD(((dx * (itemAt fr 2)) + (dy * (itemAt fr 3)))))))
+                vm = (EvgSceneFitter.maxD(vm (EvgSceneFitter.absD(((dy * (itemAt fr 2)) - (dx * (itemAt fr 3)))))))
+                i = (i + 1)
+            }
+        }
+        def out:[double]
+        push out (EvgSceneFitter.maxD(um (itemAt fr 4)))
+        push out (EvgSceneFitter.maxD(vm 0.5))
+        return out
+    }
+
+    fn apBox:[int] (o:EvgSceneObject) {
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def ex:[double] (this.apExtent(o))
+        def cx:double (itemAt fr 0)
+        def cy:double (itemAt fr 1)
+        def rx:double (((itemAt ex 0) * 1.9) + 1.0)
+        def ry:double (((itemAt ex 1) * 3.0) + 1.0)
         def out:[int]
         push out (EvgSceneFitter.clampI((to_int ((cx - rx) * scale)) 0 w))
         push out (EvgSceneFitter.clampI((to_int ((cy - ry) * scale)) 0 h))
@@ -3801,7 +3830,29 @@ class EvgSceneFitter {
         return out
     }
 
-    fn setLidDefaults:void (o:EvgSceneObject) {
+    ; the aperture model started from the model an object has now: a
+    ; centred frame from its ellipse, a corner frame from its quadratic
+    ; edges (a quadratic edge is the aperture's edge at roundness 1)
+    fn setApertureDefaults:void (o:EvgSceneObject) {
+        if (o.has("x0")) {
+            def an:[double] (EvgSceneModel.anchorsOf(o))
+            def fr:[double] (EvgSceneModel.apFrame(o))
+            def L:double (itemAt fr 4)
+            def mx:double (itemAt fr 0)
+            def my:double (itemAt fr 1)
+            def nx:double (0.0 - (itemAt fr 3))
+            def ny:double (itemAt fr 2)
+            def du:double ((((itemAt an 4) - mx) * nx) + (((itemAt an 5) - my) * ny))
+            def dl:double ((((itemAt an 6) - mx) * nx) + (((itemAt an 7) - my) * ny))
+            o.put("model" 1.0)
+            o.put("upA" ((du * 0.5) / L))
+            o.put("loA" ((dl * 0.5) / L))
+            o.put("upB" 0.0)
+            o.put("loB" 0.0)
+            o.put("upP" 1.0)
+            o.put("loP" 1.0)
+            return
+        }
         o.put("model" 1.0)
         o.put("cornerL" 0.0)
         o.put("cornerR" 0.0)
@@ -3811,18 +3862,29 @@ class EvgSceneFitter {
         o.put("loA" 1.0)
         o.put("loB" 0.0)
         o.put("loP" 0.6)
-        o.put("lowW" 0.4)
-        o.put("wing0" 0.0)
-        o.put("wing1" 0.0)
-        o.put("wingA" 30.0)
+        if (o.has("lowW")) {
+            o.put("lowW" 0.4)
+            o.put("wing0" 0.0)
+            o.put("wing1" 0.0)
+            o.put("wingA" 30.0)
+        }
+    }
+
+    ; the line drawn along the upper edge (a lid, a lip)
+    fn apLinePart:int (o:EvgSceneObject) {
+        def i:int (o.partIndex("lid"))
+        if (i < 0) {
+            i = (o.partIndex("lip"))
+        }
+        return i
     }
 
     ; The contour reference: pixels in the eye's box that differ from the
     ; skin around it (mean of the box border), read column by column in the
     ; eye's frame. Their extent gives the corners, their top and bottom
     ; profile the two lids. Returns false when nothing is found.
-    fn eyeReference:boolean (o:EvgSceneObject) {
-        def b:[int] (this.eyeBox(o))
+    fn apertureReference:boolean (o:EvgSceneObject) {
+        def b:[int] (this.apBox(o))
         def x0:int (itemAt b 0)
         def y0:int (itemAt b 1)
         def x1:int (itemAt b 2)
@@ -3857,16 +3919,23 @@ class EvgSceneFitter {
             pg = (to_double (itemAt par.partG 0))
             pb = (to_double (itemAt par.partB 0))
         }
-        ; the sclera counts only when it is unlike the skin
+        ; the inner components: the second part always (iris, tongue), the
+        ; first (sclera, the inside) when it is unlike the skin
         def scleraOwn:boolean ((EvgSceneFitter.rgbDist((to_double (itemAt o.partR 0)) (to_double (itemAt o.partG 0)) (to_double (itemAt o.partB 0)) pr pg pb)) > 40.0)
+        def lp:int (this.apLinePart(o))
+        def lr:double (to_double (itemAt o.partR lp))
+        def lg:double (to_double (itemAt o.partG lp))
+        def lb:double (to_double (itemAt o.partB lp))
         def skinL:double (((sr + sg) + sb) / 3.0)
         def darkL:double (EvgSceneFitter.minD(90.0 (skinL * 0.45)))
-        def cx:double (o.get("cx"))
-        def cy:double (o.get("cy"))
-        def ew:double (o.get("w"))
-        def eh:double (o.get("h"))
-        def ca:double (cos (EvgSceneModel.rad((o.get("tilt")))))
-        def sa:double (sin (EvgSceneModel.rad((o.get("tilt")))))
+        def fr:[double] (EvgSceneModel.apFrame(o))
+        def ext:[double] (this.apExtent(o))
+        def cx:double (itemAt fr 0)
+        def cy:double (itemAt fr 1)
+        def ew:double (itemAt ext 0)
+        def eh:double (itemAt ext 1)
+        def ca:double (itemAt fr 2)
+        def sa:double (itemAt fr 3)
         ; 32 bins along u in -2w..2w. The opening: pixels unlike the skin
         ; and not dark (sclera, iris; the pupil is inside it anyway). The
         ; lines: dark pixels (the lid line, its wing).
@@ -3898,7 +3967,11 @@ class EvgSceneFitter {
                 if scleraOwn {
                     dE = (EvgSceneFitter.minD(dS0 dS1))
                 }
-                def far:boolean ((lum < darkL) || ((dE < dS) && (dE < 55.0)))
+                ; a dark inner colour (the inside of a mouth) is opening, not
+                ; line, when it is nearer the inner colour than the line's
+                def dL:double (EvgSceneFitter.rgbDist((itemAt tr k) (itemAt tg k) (itemAt tb k) lr lg lb))
+                def inner:boolean ((dE < dS) && (dE < 55.0) && ((lum >= darkL) || (dE < dL)))
+                def far:boolean ((lum < darkL) || inner)
                 if far {
                     def dx:double ((((to_double x) + 0.5) / scale) - cx)
                     def dy:double ((((to_double y) + 0.5) / scale) - cy)
@@ -3906,7 +3979,7 @@ class EvgSceneFitter {
                     def v:double ((dy * ca) - (dx * sa))
                     def bi:int (to_int ((((u / (ew * 2.0)) + 1.0) * 0.5) * (to_double nb)))
                     if ((bi >= 0) && (bi < nb) && (v > (0.0 - (eh * 2.0))) && (v < (eh * 2.0))) {
-                        if (lum < darkL) {
+                        if (inner == false) {
                             set dcnt bi ((itemAt dcnt bi) + 1)
                             push us u
                             push vs v
@@ -3998,13 +4071,25 @@ class EvgSceneFitter {
         }
         def colW:double (((to_double ((hi - lo) + 1)) * binW) * scale)
         def lidPx:double ((above / (EvgSceneFitter.maxD(colW 1.0))) / scale)
-        ; the eye's new frame: centre between the corners
-        o.put("cx" (cx + (((um * ca) - (vm * sa)))))
-        o.put("cy" (cy + (((um * sa) + (vm * ca)))))
-        o.put("w" nw)
-        o.put("h" nh)
-        o.put("cornerL" ((vl - vm) / nh))
-        o.put("cornerR" ((vr - vm) / nh))
+        ; the new frame. Centred: centre between the corners, across in
+        ; units of the opening's half height. Corner frame: the corners
+        ; themselves, across in units of half their distance.
+        def H:double nh
+        if (o.has("x0")) {
+            def sm:double (EvgSceneModel.getOr(o "smile" 0.0))
+            o.put("x0" (cx + ((ul * ca) - (vl * sa))))
+            o.put("y0" ((cy + ((ul * sa) + (vl * ca))) + sm))
+            o.put("x1" (cx + ((ur * ca) - (vr * sa))))
+            o.put("y1" ((cy + ((ur * sa) + (vr * ca))) + sm))
+            H = (EvgSceneFitter.maxD(((sqrt (((ur - ul) * (ur - ul)) + ((vr - vl) * (vr - vl)))) * 0.5) 0.5))
+        } {
+            o.put("cx" (cx + (((um * ca) - (vm * sa)))))
+            o.put("cy" (cy + (((um * sa) + (vm * ca)))))
+            o.put("w" nw)
+            o.put("h" nh)
+            o.put("cornerL" ((vl - vm) / nh))
+            o.put("cornerR" ((vr - vm) / nh))
+        }
         def upMin:double 0.0
         def upAt:double 0.0
         def loMax:double 0.0
@@ -4025,18 +4110,49 @@ class EvgSceneFitter {
             }
             i = (i + 1)
         }
-        o.put("upA" (EvgSceneFitter.clampD((upMin / nh) (0.0 - 2.5) (0.0 - 0.2))))
-        o.put("upB" (EvgSceneFitter.clampD((upAt * 1.2) (0.0 - 0.8) 0.8)))
-        o.put("loA" (EvgSceneFitter.clampD((loMax / nh) 0.2 2.5)))
-        o.put("loB" (EvgSceneFitter.clampD((loAt * 1.2) (0.0 - 0.8) 0.8)))
-        o.put("iris" (EvgSceneFitter.minD((o.get("iris")) (nh * 1.4))))
-        if (lidPx > 0.3) {
-            o.put("lid" (EvgSceneFitter.clampD(lidPx 0.5 (nh * 1.2))))
+        if (o.has("x0")) {
+            ; the corner frame: the edges as they are, either side of the
+            ; corner line
+            o.put("upA" (EvgSceneFitter.clampD((upMin / H) (0.0 - 2.5) 2.5)))
+            o.put("loA" (EvgSceneFitter.clampD((loMax / H) 0.05 2.5)))
+            def tops:[double]
+            def bots:[double]
+            i = lo
+            while (i <= hi) {
+                def s5:double (((((to_double i) + 0.5) - (to_double lo)) / (to_double ((hi - lo) + 1))) * 2.0) - 1.0)
+                def lin5:double ((((vl - vm) * ((1.0 - s5) * 0.5)) + ((vr - vm) * ((1.0 + s5) * 0.5))))
+                push tops (((itemAt top i) - vm) - lin5)
+                push bots (((itemAt bot i) - vm) - lin5)
+                i = (i + 1)
+            }
+            def st:[double] (sort tops)
+            def sb2:[double] (sort bots)
+            ; the upper edge's height: the median of the column tops (a
+            ; mouth's upper edge can sag or rise); the lower one the deepest
+            o.put("upA" (EvgSceneFitter.clampD(((itemAt st (to_int ((to_double ((array_length st) - 1)) * 0.5))) / H) (0.0 - 2.5) 2.5)))
+            o.put("loA" (EvgSceneFitter.clampD(((itemAt sb2 (to_int ((to_double ((array_length sb2) - 1)) * 0.9))) / H) 0.05 2.5)))
+        } {
+            o.put("upA" (EvgSceneFitter.clampD((upMin / H) (0.0 - 2.5) (0.0 - 0.2))))
+            o.put("loA" (EvgSceneFitter.clampD((loMax / H) 0.2 2.5)))
         }
-        o.put("wing0" (EvgSceneFitter.clampD((wingL / nw) 0.0 0.6)))
-        o.put("wing1" (EvgSceneFitter.clampD((wingR / nw) 0.0 0.6)))
-        if (wingR > (nw * 0.1)) {
-            o.put("wingA" ((EvgSceneFitter.clampD(((0.0 - (wrv - vr)) / wingR) 0.0 1.4)) * 57.3))
+        o.put("upB" (EvgSceneFitter.clampD((upAt * 1.2) (0.0 - 0.8) 0.8)))
+        o.put("loB" (EvgSceneFitter.clampD((loAt * 1.2) (0.0 - 0.8) 0.8)))
+        if (o.has("iris")) {
+            o.put("iris" (EvgSceneFitter.minD((o.get("iris")) (nh * 1.4))))
+        }
+        def lineKey:string "lid"
+        if ((o.has("lid")) == false) {
+            lineKey = "lip"
+        }
+        if (lidPx > 0.3) {
+            o.put(lineKey (EvgSceneFitter.clampD(lidPx 0.5 (nh * 1.2))))
+        }
+        if (o.has("wing0")) {
+            o.put("wing0" (EvgSceneFitter.clampD((wingL / nw) 0.0 0.6)))
+            o.put("wing1" (EvgSceneFitter.clampD((wingR / nw) 0.0 0.6)))
+            if (wingR > (nw * 0.1)) {
+                o.put("wingA" ((EvgSceneFitter.clampD(((0.0 - (wrv - vr)) / wingR) 0.0 1.4)) * 57.3))
+            }
         }
         return true
     }
@@ -4049,12 +4165,12 @@ class EvgSceneFitter {
         return 0.0
     }
 
-    fn tryEyeModel:void (oi:int) {
+    fn tryApertureModel:void (oi:int) {
         def o:EvgSceneObject (itemAt scene.objects oi)
         if ((o.get("model")) > 0.5) {
             return
         }
-        def U:[int] (this.eyeBox(o))
+        def U:[int] (this.apBox(o))
         def keep:[double]
         def k:int 0
         while (k < (array_length o.vals)) {
@@ -4068,7 +4184,9 @@ class EvgSceneFitter {
             k = (k + 1)
         }
         def e0:double (this.errorOfBox(U))
-        def bestE:double e0
+        ; a replacement must win clearly: within 3 % the difference is the
+        ; noise of the fit, and the old model stays
+        def bestE:double (e0 * 0.97)
         def bestVals:[double]
         def bestC:int (0 - 1)
         def steps:[double]
@@ -4087,10 +4205,10 @@ class EvgSceneFitter {
                 set o.vals k (itemAt keep k)
                 k = (k + 1)
             }
-            this.setLidDefaults(o)
+            this.setApertureDefaults(o)
             def ok:boolean true
             if (c == 1) {
-                ok = (this.eyeReference(o))
+                ok = (this.apertureReference(o))
             }
             if (ok == false) {
                 push faceLog ("  " + o.name + " candidate " + (to_string c) + ": no contour reference found")
@@ -4105,7 +4223,8 @@ class EvgSceneFitter {
                 }
                 this.refitColours()
                 def e:double ((this.errorOfBox(U)) + (this.eyeExtraCost(o)))
-                push faceLog ("  " + o.name + " candidate " + (to_string c) + ": error " + (EvgBrushStroke.fmt((e / (scale * scale)) 0)) + " (ellipse " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + "), w " + (EvgBrushStroke.fmt((o.get("w")) 1)) + " h " + (EvgBrushStroke.fmt((o.get("h")) 1)) + " lid " + (EvgBrushStroke.fmt((o.get("lid")) 1)) + " wings " + (EvgBrushStroke.fmt((o.get("wing0")) 2)) + "/" + (EvgBrushStroke.fmt((o.get("wing1")) 2)))
+                def afr:[double] (EvgSceneModel.apFrame(o))
+                push faceLog ("  " + o.name + " candidate " + (to_string c) + ": error " + (EvgBrushStroke.fmt((e / (scale * scale)) 0)) + " (old model " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + "), half length " + (EvgBrushStroke.fmt((itemAt afr 4) 1)) + " edges " + (EvgBrushStroke.fmt((o.get("upA")) 2)) + "/" + (EvgBrushStroke.fmt((o.get("loA")) 2)) + " roundness " + (EvgBrushStroke.fmt((o.get("upP")) 2)) + "/" + (EvgBrushStroke.fmt((o.get("loP")) 2)))
                 if (e < bestE) {
                     bestE = e
                     bestC = c
@@ -4127,11 +4246,11 @@ class EvgSceneFitter {
                 k = (k + 1)
             }
             eyesSwitched = (eyesSwitched + 1)
-            def from:string "the ellipse"
+            def from:string "the old model"
             if (bestC == 1) {
                 from = "the contour reference"
             }
-            push faceLog (o.name + ": structural eye (lids) replaces the ellipse, from " + from + ", error in its box " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + " → " + (EvgBrushStroke.fmt((bestE / (scale * scale)) 0)))
+            push faceLog (o.name + ": the aperture (two edges, shared corners, masked inside) replaces the old model, from " + from + ", error in its box " + (EvgBrushStroke.fmt((e0 / (scale * scale)) 0)) + " → " + (EvgBrushStroke.fmt((bestE / (scale * scale)) 0)))
         } {
             k = 0
             while (k < (array_length keep)) {
@@ -4256,7 +4375,7 @@ class EvgSceneFitter {
     fn focusBox:[int] (nm:string) {
         def o:EvgSceneObject (scene.find(nm))
         if (o.type == "eye") {
-            return (this.eyeBox(o))
+            return (this.apBox(o))
         }
         return (this.boxOf(o (to_int (4.0 * scale))))
     }
@@ -4355,6 +4474,21 @@ class EvgSceneFitter {
                 if (pose == 4) {
                     key = "gazeY"
                     v = (0.0 - 1.0)
+                }
+                if (o.has("smile")) {
+                    ; a mouth: smile up and down, open wide
+                    if (pose == 2) {
+                        key = "smile"
+                        v = 3.0
+                    }
+                    if (pose == 3) {
+                        key = "smile"
+                        v = (0.0 - 2.0)
+                    }
+                    if (pose == 4) {
+                        key = "open"
+                        v = 1.6
+                    }
                 }
                 def keep:double (o.get(key))
                 o.put(key v)

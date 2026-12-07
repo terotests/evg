@@ -236,7 +236,7 @@ class EvgSceneRig {
         def u:double ((dx * ca) + (dy * sa))
         def v:double ((dy * ca) - (dx * sa))
         if ((o.get("model")) > 0.5) {
-            return (EvgSceneModel.lidQ(o u v op))
+            return (EvgSceneModel.apQ(o u v op))
         }
         def rx:double (o.get("w"))
         def ry:double ((o.get("h")) * op)
@@ -299,7 +299,7 @@ class EvgSceneRig {
                     slit = 0.0
                     def sk:int 0
                     while (sk <= 20) {
-                        def lvs:[double] (EvgSceneModel.eyeLids(o ((((to_double sk) / 20.0) * 2.0) - 1.0) (EvgSceneModel.clampD((o.get("open")) 0.04 1.0))))
+                        def lvs:[double] (EvgSceneModel.apEdges(o ((((to_double sk) / 20.0) * 2.0) - 1.0) (EvgSceneModel.clampD((o.get("open")) 0.04 1.0))))
                         slit = (EvgSceneRig.maxD2(slit (((itemAt lvs 1) - (itemAt lvs 0)) / ((o.get("h")) * 2.0))))
                         sk = (sk + 1)
                     }
@@ -407,7 +407,7 @@ class EvgSceneRig {
                         ; the tongue in the opening
                         def tongue:EvgBrushStroke (itemAt o.parts 1)
                         def copy:EvgBrushStroke (tongue.copy())
-                        EvgSceneModel.clampIntoMouth(copy (itemAt an 0) (itemAt an 1) (itemAt an 2) (itemAt an 3) (itemAt an 4) (itemAt an 5) (itemAt an 6) (itemAt an 7) sc)
+                        EvgSceneModel.clampIntoOpening(copy o sc)
                         def dt:double (this.maxDiff(tongue.px copy.px))
                         def dt2:double (this.maxDiff(tongue.py copy.py))
                         if (dt2 > dt) {

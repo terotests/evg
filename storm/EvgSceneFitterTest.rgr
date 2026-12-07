@@ -50,6 +50,7 @@ class EvgSceneFitterTest {
         test.testLocalBudget(t)
         test.testFaceGeometry(t)
         test.testStructuralEye(t)
+        test.testApertureMouth(t)
         t.summary()
     }
 
@@ -922,13 +923,13 @@ class EvgSceneFitterTest {
         while (k < (array_length iris.px)) {
             def u:double (((itemAt iris.px k) / 4.0) - 28.0)
             def v:double (((itemAt iris.py k) / 4.0) - 28.0)
-            worst = (EvgSceneFitterTest.maxD2(worst (EvgSceneModel.lidQ(e u v 1.0))))
+            worst = (EvgSceneFitterTest.maxD2(worst (EvgSceneModel.apQ(e u v 1.0))))
             k = (k + 1)
         }
         t.ok("iris inside the lids" (worst <= 1.0001))
-        def lv:[double] (EvgSceneModel.eyeLids(e 0.0 1.0))
+        def lv:[double] (EvgSceneModel.apEdges(e 0.0 1.0))
         t.ok("upper lid above the lower" ((itemAt lv 0) < (itemAt lv 1)))
-        def lc:[double] (EvgSceneModel.eyeLids(e 0.0 0.0))
+        def lc:[double] (EvgSceneModel.apEdges(e 0.0 0.0))
         t.ok("shut: the lids meet" ((EvgSceneFitterTest.absD(((itemAt lc 1) - (itemAt lc 0)))) < 0.001))
         def lid:EvgBrushStroke (itemAt e.parts 4)
         def xmax:double 0.0
@@ -945,6 +946,38 @@ class EvgSceneFitterTest {
         }
         def sc2:EvgScene (EvgScene.parse((sc.toText())))
         t.ok("round trip keeps the model" (((sc2.find("e")).get("model")) > 0.5))
+    }
+
+    ; the mouth built from the same aperture as the eye
+    fn testApertureMouth:void (t:EvgTest) {
+        def sc:EvgScene (EvgScene.parse("head h - cx=30 cy=30 rx=20 ry=16\nmouth m h x0=22 y0=36 x1=38 y1=36 tongueW=3 tongueH=2 model=1 upA=0.1 loA=0.6 loB=0.3 upP=0.8\n"))
+        sc.buildAll(4.0)
+        def m:EvgSceneObject (sc.find("m"))
+        t.eqInt("mouth keeps its five parts" (array_length m.parts) 5)
+        def inside:EvgBrushStroke (itemAt m.parts 0)
+        def dc:double ((EvgSceneFitterTest.absD((((itemAt inside.px 0) / 4.0) - 22.0))) + (EvgSceneFitterTest.absD((((itemAt inside.px 6) / 4.0) - 38.0))))
+        t.ok("the opening ends at the corners" (dc < 0.001))
+        def tongue:EvgBrushStroke (itemAt m.parts 1)
+        def worst:double 0.0
+        def k:int 0
+        while (k < (array_length tongue.px)) {
+            worst = (EvgSceneFitterTest.maxD2(worst (EvgSceneModel.apQ(m (((itemAt tongue.px k) / 4.0) - 30.0) (((itemAt tongue.py k) / 4.0) - 36.0) 1.0))))
+            k = (k + 1)
+        }
+        t.ok("the tongue is masked by the opening" (worst <= 1.0001))
+        m.put("open" 0.0)
+        def lc:[double] (EvgSceneModel.apEdges(m 0.0 (EvgSceneModel.apOpen(m))))
+        t.ok("shut: the jaw comes up to the lip" (((itemAt lc 1) - (itemAt lc 0)) < 0.2))
+        def lu:[double] (EvgSceneModel.apEdges(m 0.0 1.0))
+        t.ok("shut near the upper edge" ((EvgSceneFitterTest.absD(((itemAt lc 0) - (itemAt lu 0)))) < (((itemAt lu 1) - (itemAt lu 0)) * 0.15)))
+        m.put("open" 1.0)
+        def an:[double] (EvgSceneModel.anchorsOf(m))
+        t.ok("anchors follow the aperture" ((EvgSceneFitterTest.absD(((itemAt an 5) - (36.0 + (2.0 * (itemAt lu 0)))))) < 0.001))
+        def rig:EvgSceneRig (EvgSceneRig.run(sc))
+        t.eqInt("rig passes with the aperture mouth" (rig.passed()) (array_length rig.checks))
+        if ((rig.passed()) < (array_length rig.checks)) {
+            print (rig.summary())
+        }
     }
 
     fn testWalkCycle:void (t:EvgTest) {

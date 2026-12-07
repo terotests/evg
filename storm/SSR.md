@@ -770,12 +770,87 @@ eye_l; totals at 80 operations did not move (15.7, 18.3, 19.3) and the rig
 passes 8/8. Every eye uses all its operations by 4–8: the budget is not
 what limits it.
 
+## A shared vocabulary: the aperture (2026-12-07)
+
+**Architecture rule.** No algorithm, special case, fix or default value
+is written for one species, character type or picture (no `fitCatEye`,
+`fitDogMuzzle`). Species and sex may have their own feature sets: which
+parts a character has and how they combine is semantic and may differ.
+What recognises, reconstructs and animates those parts is a small set of
+shared mechanisms, the geometric vocabulary, and the semantics choose and
+combine them:
+
+| mechanism | used for |
+|---|---|
+| opening (aperture) | eye, mouth, muzzle; a shell |
+| bending stroke | ear, tail, trunk, branch, tentacle |
+| articulated chain | arm, leg, wing, robot arm |
+| deforming surface | cheek, garment, fin, leaf |
+| hybrid silhouette | head, fur, hair, rock |
+| masked moving inner object | pupil, tongue, a mechanical part |
+| RibbonStroke | lid, lip, seam, collar |
+
+Learning models and heavy optimisation may choose and combine the
+mechanisms later; the result stays a light, explicit vector program.
+
+**The aperture** is the first mechanism made shared. Two edge curves
+between two shared corners (landmarks), each with height, skew and
+roundness; a meeting line where they close (`meet`: a fifth up from the
+lower edge for an eye, near the upper edge for a mouth, where the jaw
+comes up); the opening as the fill and as the mask of whatever is inside
+it; a line along the upper edge. Only the frame differs: a centred frame
+(`cx cy w h tilt`, the eye) or a corner frame (`x0 y0 → x1 y1`, mouth and
+muzzle; across in half the corner distance). The structural eye of
+2026-12-06 is now this mechanism (`apEdges`, `apClamp`, `apQ`,
+`apOutline`, `apEdgeLine`), and `model=1` on a mouth or a muzzle builds
+the same five parts as before (inside, tongue, lip, cheek lines) from it.
+A quadratic mouth edge is the aperture's edge at roundness 1, so the
+conversion is exact. The rig's checks (corners at the anchors, the tongue
+in the opening, blink) read the opening through the same functions.
+
+The fitter's model competition, contour reference and box are shared too
+(`tryApertureModel`, `apertureReference`, `apBox`): the inner colours are
+the object's first two parts (sclera and iris, inside and tongue), the
+line colour is its upper-edge line, and a dark pixel nearer the inner
+colour than the line's counts as opening (a mouth's inside is dark). A
+replacement now has to beat the old model by 3 % in its box; within that
+the difference is the fit's noise (the dog's muzzle won by 0.1 % and
+made the face worse).
+
+**The opening is a cavity.** A mouth's inside takes the darker half of
+what it covers, as a line does, and the white of an eye the lighter
+half. Before this the fitter used the dog's mouth opening as a light
+patch for the jaw's shading, and no mouth was seen at all.
+
+Results at 80 operations (benefit order), before → after:
+
+| | total | face | face animation | rig |
+|---|---|---|---|---|
+| dog | 19.36 → 18.90 | 20.82 → 19.78 | 1.97 → 0.69 | 8/8 |
+| wolf | 17.75 → 17.84 | 25.49 → 26.25 | 2.42 → 1.85 | 8/8 |
+| cat | 18.31 → 18.98 | 33.18 → 35.10 | 4.94 → 3.50 | 8/8 |
+| full-body cat | 15.69 → 15.70 | 30.05 → 30.40 | 5.3 → 5.4 | 8/8 |
+
+The dog's mouth now reads as a dark opening that smiles and opens. Of
+the mouths only the full-body cat's took the aperture model (from the
+contour reference, box error −8 %); the others are already apertures at
+roundness 1 in effect, and on the dog and the wolf the contour reference
+found the muzzle's mouth twice too wide (it follows the muzzle's dark
+lines). The cat's mouth is wrong in both versions: in the face round it
+slides onto the jaw's contour line, a dark edge next to it. That is a
+correspondence error; the fix is the vocabulary's attachment points (the
+mouth held under the nose), not a cat rule.
+
 ## Not yet
 
-- The structural eye's contour reference reads colours; on a small eye
-  (the full-body cat's) it is not exact enough to win. The same model
-  replacement is not yet done for the mouth, the muzzle or the head's
-  silhouette.
+- The aperture's contour reference reads colours; on a small eye (the
+  full-body cat's) and on a mouth it is not exact enough to win. An edge
+  has no cusp yet, so a mouth shaped like ω or an M-shaped upper lip is
+  out of reach. The head's silhouette is not a shared mechanism yet.
+- Objects are not held to each other by attachment points: a mouth can
+  slide onto a nearby contour in the face round.
+- Generality is tested on animals only; humans, fantasy creatures,
+  robots, plants and objects need test pictures and hypotheses.
 
 - A face saturates at 55–90 operations: the tracer finds no more patches
   worth one. Cheek fur, a pointed chin and the muzzle need face primitives
