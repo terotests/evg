@@ -29,12 +29,20 @@ class CoeffBuffer {
         }
     }
     
+    ; k and blockIdx come from the scan header and the MCU grid; a damaged
+    ; header must not reach past this component's blocks.
     fn get:int (blockIdx:int k:int) {
+        if ((k < 0) || (k > 63) || (blockIdx < 0) || (blockIdx >= numBlocks)) {
+            return 0
+        }
         def offset:int ((blockIdx * 64) + k)
         return (at coeffs offset)
     }
     
     fn setVal:void (blockIdx:int k:int value:int) {
+        if ((k < 0) || (k > 63) || (blockIdx < 0) || (blockIdx >= numBlocks)) {
+            return
+        }
         def offset:int ((blockIdx * 64) + k)
         set coeffs offset value
     }
@@ -99,17 +107,26 @@ class ProgressiveJPEGDecoder {
         }
     }
     
+    ; A byte of the file, 0 past either end: a damaged length or offset then
+    ; reads zeros instead of leaving the buffer (fuzzed files did that).
+    fn byteAt:int (pos:int) {
+        if ((pos < 0) || (pos >= dataLen)) {
+            return 0
+        }
+        return (buffer_get data pos)
+    }
+
     fn readUint16BE:int (pos:int) {
-        def high:int (buffer_get data pos)
-        def low:int (buffer_get data (pos + 1))
+        def high:int (this.byteAt(pos))
+        def low:int (this.byteAt(pos + 1))
         return ((high * 256) + low)
     }
     
     fn parseSOF:void (pos:int length:int sofType:int) {
-        precision = (buffer_get data pos)
+        precision = (this.byteAt(pos))
         height = (this.readUint16BE(pos + 1))
         width = (this.readUint16BE(pos + 3))
-        numComponents = (buffer_get data (pos + 5))
+        numComponents = (this.byteAt(pos + 5))
         
         if (sofType == 2) {
             isProgressive = true
@@ -131,11 +148,14 @@ class ProgressiveJPEGDecoder {
         def offset:int (pos + 6)
         while (i < numComponents) {
             def comp (new JPEGComponent())
-            comp.id = (buffer_get data offset)
-            def sampling:int (buffer_get data (offset + 1))
+            comp.id = (this.byteAt(offset))
+            def sampling:int (this.byteAt(offset + 1))
             comp.hSamp = (bit_shr sampling 4)
             comp.vSamp = (bit_and sampling 15)
-            comp.quantTableId = (buffer_get data (offset + 2))
+            ; JPEG allows sampling 1..4 and quantisation tables 0..3
+            if ((comp.hSamp < 1) || (comp.hSamp > 4)) { comp.hSamp = 1 }
+            if ((comp.vSamp < 1) || (comp.vSamp > 4)) { comp.vSamp = 1 }
+            comp.quantTableId = (bit_and (this.byteAt(offset + 2)) 3)
             
             if (comp.hSamp > maxHSamp) { maxHSamp = comp.hSamp }
             if (comp.vSamp > maxVSamp) { maxVSamp = comp.vSamp }
@@ -158,6 +178,25 @@ class ProgressiveJPEGDecoder {
             print ("  MCU grid: " + (to_string mcusPerRow) + "x" + (to_string mcusPerCol))
         }
         
+        ; buildImage reads maxHSamp x maxVSamp blocks of the first component;
+        ; past 64 megapixels the coefficient arrays alone run out of memory.
+        def valid:boolean ((numComponents >= 1) && (numComponents <= 4))
+        if valid {
+            def comp0:JPEGComponent (at components 0)
+            if ((comp0.hSamp != maxHSamp) || (comp0.vSamp != maxVSamp)) {
+                valid = false
+            }
+        }
+        if ((width * height) > 67108864) {
+            valid = false
+        }
+        if (valid == false) {
+            width = 0
+            numComponents = 0
+            clear components
+            clear coeffBuffers
+            return
+        }
         this.allocateCoeffBuffers()
     }
     
@@ -182,11 +221,15 @@ class ProgressiveJPEGDecoder {
         def endPos:int (pos + length)
         
         while (pos < endPos) {
-            def info:int (buffer_get data pos)
+            def info:int (this.byteAt(pos))
             pos = pos + 1
             
             def prec:int (bit_shr info 4)
             def tableId:int (bit_and info 15)
+            if (tableId > 3) {
+                ; only tables 0..3 exist: the rest of this marker is damaged
+                return
+            }
             
             def table:QuantizationTable (at quantTables tableId)
             table.id = tableId
@@ -195,7 +238,7 @@ class ProgressiveJPEGDecoder {
             def i 0
             while (i < 64) {
                 if (prec == 0) {
-                    push table.values (buffer_get data pos)
+                    push table.values (this.byteAt(pos))
                     pos = pos + 1
                 } {
                     push table.values (this.readUint16BE(pos))
@@ -211,15 +254,15 @@ class ProgressiveJPEGDecoder {
     }
     
     fn parseSOS:int (pos:int length:int) {
-        def numScanComponents:int (buffer_get data pos)
+        def numScanComponents:int (this.byteAt(pos))
         pos = pos + 1
         
         def scanComponents:[int]
         
         def i 0
         while (i < numScanComponents) {
-            def compId:int (buffer_get data pos)
-            def tableSelect:int (buffer_get data (pos + 1))
+            def compId:int (this.byteAt(pos))
+            def tableSelect:int (this.byteAt(pos + 1))
             pos = pos + 2
             
             def j 0
@@ -236,9 +279,9 @@ class ProgressiveJPEGDecoder {
             i = i + 1
         }
         
-        scanSs = (buffer_get data pos)
-        scanSe = (buffer_get data (pos + 1))
-        def approx:int (buffer_get data (pos + 2))
+        scanSs = (this.byteAt(pos))
+        scanSe = (this.byteAt(pos + 1))
+        def approx:int (this.byteAt(pos + 2))
         scanAh = (bit_shr approx 4)
         scanAl = (bit_and approx 15)
         pos = pos + 3
@@ -274,9 +317,9 @@ class ProgressiveJPEGDecoder {
         def scanStart:int pos
         def searchPos:int pos
         while (searchPos < (dataLen - 1)) {
-            def b:int (buffer_get data searchPos)
+            def b:int (this.byteAt(searchPos))
             if (b == 255) {
-                def nextB:int (buffer_get data (searchPos + 1))
+                def nextB:int (this.byteAt(searchPos + 1))
                 if ((nextB != 0) && (nextB != 255)) {
                     if ((nextB >= 208) && (nextB <= 215)) {
                         searchPos = searchPos + 2
@@ -304,6 +347,10 @@ class ProgressiveJPEGDecoder {
             }
         }
         
+        if ((array_length scanComponents) == 0) {
+            ; no component of this frame named: nothing to decode
+            return searchPos
+        }
         if (isProgressive) {
             this.decodeProgressiveScan(reader scanComponents)
         } {
@@ -741,8 +788,8 @@ class ProgressiveJPEGDecoder {
             return false
         }
         
-        def m1:int (buffer_get data 0)
-        def m2:int (buffer_get data 1)
+        def m1:int (this.byteAt(0))
+        def m2:int (this.byteAt(1))
         if ((m1 != 255) || (m2 != 216)) {
             if (quiet == false) {
                 print "Error: Not a JPEG file"
@@ -756,13 +803,13 @@ class ProgressiveJPEGDecoder {
         }
         
         while (pos < (dataLen - 1)) {
-            def marker1:int (buffer_get data pos)
+            def marker1:int (this.byteAt(pos))
             if (marker1 != 255) {
                 pos = pos + 1
                 continue
             }
             
-            def marker2:int (buffer_get data (pos + 1))
+            def marker2:int (this.byteAt(pos + 1))
             
             if (marker2 == 255) {
                 pos = pos + 1

@@ -142,18 +142,27 @@ class JPEGDecoder {
         }
     }
     
+    ; A byte of the file, 0 past either end: a damaged length or offset then
+    ; reads zeros instead of leaving the buffer (fuzzed files did that).
+    fn byteAt:int (pos:int) {
+        if ((pos < 0) || (pos >= dataLen)) {
+            return 0
+        }
+        return (buffer_get data pos)
+    }
+
     fn readUint16BE:int (pos:int) {
-        def high:int (buffer_get data pos)
-        def low:int (buffer_get data (pos + 1))
+        def high:int (this.byteAt(pos))
+        def low:int (this.byteAt(pos + 1))
         return ((high * 256) + low)
     }
     
     fn parseSOF:void (pos:int length:int) {
         ; Start of Frame - image dimensions and components
-        precision = (buffer_get data pos)
+        precision = (this.byteAt(pos))
         height = (this.readUint16BE(pos + 1))
         width = (this.readUint16BE(pos + 3))
-        numComponents = (buffer_get data (pos + 5))
+        numComponents = (this.byteAt(pos + 5))
         
         this.say(("  Image: " + (to_string width) + "x" + (to_string height) + ", " + (to_string numComponents) + " components"))
         
@@ -165,11 +174,14 @@ class JPEGDecoder {
         def offset:int (pos + 6)
         while (i < numComponents) {
             def comp (new JPEGComponent())
-            comp.id = (buffer_get data offset)
-            def sampling:int (buffer_get data (offset + 1))
+            comp.id = (this.byteAt(offset))
+            def sampling:int (this.byteAt(offset + 1))
             comp.hSamp = (bit_shr sampling 4)
             comp.vSamp = (bit_and sampling 15)
-            comp.quantTableId = (buffer_get data (offset + 2))
+            ; JPEG allows sampling 1..4 and quantisation tables 0..3
+            if ((comp.hSamp < 1) || (comp.hSamp > 4)) { comp.hSamp = 1 }
+            if ((comp.vSamp < 1) || (comp.vSamp > 4)) { comp.vSamp = 1 }
+            comp.quantTableId = (bit_and (this.byteAt(offset + 2)) 3)
             
             if (comp.hSamp > maxHSamp) { maxHSamp = comp.hSamp }
             if (comp.vSamp > maxVSamp) { maxVSamp = comp.vSamp }
@@ -198,11 +210,15 @@ class JPEGDecoder {
         def endPos:int (pos + length)
         
         while (pos < endPos) {
-            def info:int (buffer_get data pos)
+            def info:int (this.byteAt(pos))
             pos = pos + 1
             
             def precision:int (bit_shr info 4)  ; 0 = 8-bit, 1 = 16-bit
             def tableId:int (bit_and info 15)
+            if (tableId > 3) {
+                ; only tables 0..3 exist: the rest of this marker is damaged
+                return
+            }
             
             def table:QuantizationTable (at quantTables tableId)
             table.id = tableId
@@ -211,7 +227,7 @@ class JPEGDecoder {
             def i 0
             while (i < 64) {
                 if (precision == 0) {
-                    push table.values (buffer_get data pos)
+                    push table.values (this.byteAt(pos))
                     pos = pos + 1
                 } {
                     push table.values (this.readUint16BE(pos))
@@ -226,13 +242,13 @@ class JPEGDecoder {
     
     fn parseSOS:void (pos:int length:int) {
         ; Start of Scan
-        def numScanComponents:int (buffer_get data pos)
+        def numScanComponents:int (this.byteAt(pos))
         pos = pos + 1
         
         def i 0
         while (i < numScanComponents) {
-            def compId:int (buffer_get data pos)
-            def tableSelect:int (buffer_get data (pos + 1))
+            def compId:int (this.byteAt(pos))
+            def tableSelect:int (this.byteAt(pos + 1))
             pos = pos + 2
             
             ; Find matching component and set table IDs
@@ -260,9 +276,9 @@ class JPEGDecoder {
         ; Note: RST markers (FFD0-FFD7) are part of scan data and should not stop the search
         def searchPos:int pos
         while (searchPos < (dataLen - 1)) {
-            def b:int (buffer_get data searchPos)
+            def b:int (this.byteAt(searchPos))
             if (b == 255) {
-                def nextB:int (buffer_get data (searchPos + 1))
+                def nextB:int (this.byteAt(searchPos + 1))
                 if ((nextB != 0) && (nextB != 255)) {
                     ; Check if it's a RST marker (D0-D7 = 208-215)
                     if ((nextB >= 208) && (nextB <= 215)) {
@@ -290,8 +306,8 @@ class JPEGDecoder {
             return false
         }
         
-        def m1:int (buffer_get data 0)
-        def m2:int (buffer_get data 1)
+        def m1:int (this.byteAt(0))
+        def m2:int (this.byteAt(1))
         if ((m1 != 255) || (m2 != 216)) {
             this.say("Error: Not a JPEG file (missing SOI)")
             return false
@@ -301,13 +317,13 @@ class JPEGDecoder {
         this.say("Parsing JPEG markers...")
         
         while (pos < (dataLen - 1)) {
-            def marker1:int (buffer_get data pos)
+            def marker1:int (this.byteAt(pos))
             if (marker1 != 255) {
                 pos = pos + 1
                 continue
             }
             
-            def marker2:int (buffer_get data (pos + 1))
+            def marker2:int (this.byteAt(pos + 1))
             
             ; Skip padding FF bytes
             if (marker2 == 255) {
@@ -480,6 +496,20 @@ class JPEGDecoder {
             return errImg
         }
         
+        if ((numComponents < 1) || (numComponents > 4) || ((array_length components) < numComponents)) {
+            width = 0
+        }
+        if (width > 0) {
+            ; writeMCU reads maxHSamp x maxVSamp blocks of the first component
+            def comp0:JPEGComponent (at components 0)
+            if ((comp0.hSamp != maxHSamp) || (comp0.vSamp != maxVSamp)) {
+                width = 0
+            }
+        }
+        if ((width * height) > 67108864) {
+            ; a 64-megapixel cap, the same as the PNG decoder's
+            width = 0
+        }
         if ((width == 0) || (height == 0)) {
             this.say("Error: Invalid image dimensions")
             def errImg (new ImageBuffer())
