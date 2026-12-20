@@ -121,6 +121,14 @@ class HuffmanDecoder {
         return acTable1
     }
     
+    ; A byte of the table, 0 past the end of the file (damaged lengths).
+    fn byteAt:int (data:buffer pos:int) {
+        if ((pos < 0) || (pos >= (buffer_length data))) {
+            return 0
+        }
+        return (buffer_get data pos)
+    }
+
     fn parseDHT:void (data:buffer pos:int length:int) {
         ; Parse Define Huffman Table marker
         ; Format: [tableInfo] [bits[16]] [values...]
@@ -129,7 +137,7 @@ class HuffmanDecoder {
         def endPos:int (pos + length)
         
         while (pos < endPos) {
-            def tableInfo:int (buffer_get data pos)
+            def tableInfo:int (this.byteAt(data pos))
             pos = pos + 1
             
             def tableClass:int (bit_shr tableInfo 4)
@@ -151,7 +159,7 @@ class HuffmanDecoder {
             def totalSymbols:int 0
             def i 0
             while (i < 16) {
-                def count:int (buffer_get data pos)
+                def count:int (this.byteAt(data pos))
                 int_buffer_set table.bits i count
                 totalSymbols = totalSymbols + count
                 pos = pos + 1
@@ -161,7 +169,7 @@ class HuffmanDecoder {
             ; Read symbol values (dynamic array, size varies per table)
             i = 0
             while (i < totalSymbols) {
-                push table.values (buffer_get data pos)
+                push table.values (this.byteAt(data pos))
                 pos = pos + 1
                 i = i + 1
             }

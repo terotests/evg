@@ -381,6 +381,10 @@ class PNGDecoder {
             def type1:int (this.readU8())
             def type2:int (this.readU8())
             def type3:int (this.readU8())
+            ; a damaged length can claim 4 GB: never walk past the file
+            if ((chunkLen < 0) || (chunkLen > (fileLen - pos))) {
+                chunkLen = (fileLen - pos)
+            }
 
             if (type0 == 73) {
                 if (type1 == 72) {
@@ -500,6 +504,13 @@ class PNGDecoder {
             return fail
         }
 
+        ; A damaged IHDR can claim 4 billion pixels; refuse past 64 megapixels
+        ; before anything is allocated for them.
+        if ((width < 1) || (height < 1) || (width > 1048576) || (height > 1048576) || ((width * height) > 67108864)) {
+            print ("[png_decoder] bad size " + (to_string width) + "x" + (to_string height))
+            return fail
+        }
+
         def zlibBuf:buffer (idatData.toBuffer())
         def inflated:buffer (this.inflateZlib(zlibBuf))
         if ((buffer_length inflated) <= 0) {
@@ -509,6 +520,12 @@ class PNGDecoder {
 
         def rowBytes:int (this.rowByteCount(width bitDepth colorType))
         def bpp:int (this.filterBpp(colorType))
+        ; every row is a filter byte plus rowBytes: fewer inflated bytes than
+        ; that means a damaged file, not a reason to allocate the full image
+        if ((buffer_length inflated) < ((rowBytes + 1) * height)) {
+            print "[png_decoder] image data too short"
+            return fail
+        }
         def indices:buffer (this.unfilter(inflated rowBytes height bpp))
         def need:int (rowBytes * height)
         if ((buffer_length indices) < need) {

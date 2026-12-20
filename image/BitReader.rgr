@@ -19,6 +19,9 @@ class BitReader {
         data = buf
         dataStart = startPos
         dataEnd = startPos + length
+        if (dataEnd > (buffer_length buf)) {
+            dataEnd = (buffer_length buf)
+        }
         bytePos = startPos
         bitPos = 0
         currentByte = 0
