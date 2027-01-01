@@ -1,0 +1,25 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 114 114" width="114" height="114">
+  <!-- synthetic test character for SSR: a grey cat, flat colours with ink outlines -->
+  <rect width="114" height="114" fill="#eef2e6"/>
+  <path d="M84,96 C100,92 104,78 98,66 C96,62 92,64 94,68 C98,78 94,88 82,90 Z" fill="#8d939b" stroke="#33363c" stroke-width="1.4"/>
+  <ellipse cx="57" cy="100" rx="30" ry="19" fill="#9aa0a8" stroke="#33363c" stroke-width="1.4"/>
+  <path d="M29,44 L25,11 L50,30 Z" fill="#a3a9b2" stroke="#33363c" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M85,44 L89,11 L64,30 Z" fill="#a3a9b2" stroke="#33363c" stroke-width="1.4" stroke-linejoin="round"/>
+  <path d="M31,36 L29,18 L43,30 Z" fill="#e9a7b4"/>
+  <path d="M83,36 L85,18 L71,30 Z" fill="#e9a7b4"/>
+  <ellipse cx="57" cy="57" rx="33" ry="27" fill="#a3a9b2" stroke="#33363c" stroke-width="1.4"/>
+  <path d="M52,34 L53,42 M57,32 L57,41 M62,34 L61,42" stroke="#5e636b" stroke-width="2" stroke-linecap="round"/>
+  <ellipse cx="44" cy="54" rx="7" ry="5" fill="#f4f1d8" stroke="#33363c" stroke-width="1.1"/>
+  <ellipse cx="70" cy="54" rx="7" ry="5" fill="#f4f1d8" stroke="#33363c" stroke-width="1.1"/>
+  <circle cx="45" cy="54" r="4" fill="#6dbb4a"/>
+  <circle cx="71" cy="54" r="4" fill="#6dbb4a"/>
+  <ellipse cx="45" cy="54" rx="1.2" ry="3.4" fill="#1a1a1a"/>
+  <ellipse cx="71" cy="54" rx="1.2" ry="3.4" fill="#1a1a1a"/>
+  <circle cx="43.6" cy="52.4" r="1" fill="#ffffff"/>
+  <circle cx="69.6" cy="52.4" r="1" fill="#ffffff"/>
+  <path d="M53,63 L61,63 L57,67 Z" fill="#e58a9a" stroke="#33363c" stroke-width="0.8" stroke-linejoin="round"/>
+  <path d="M51,71 Q57,77 63,71 Q57,74 51,71 Z" fill="#6b2430" stroke="#33363c" stroke-width="0.9"/>
+  <ellipse cx="57" cy="73" rx="3" ry="1.5" fill="#e58a9a"/>
+  <path d="M57,67 L57,70 M57,70 Q53,72 50,70 M57,70 Q61,72 64,70" stroke="#33363c" stroke-width="1" fill="none"/>
+  <path d="M38,64 L20,61 M38,67 L19,68 M70,61 L94,62 M76,64 L95,69" stroke="#3a3d44" stroke-width="0.8" stroke-linecap="round"/>
+</svg>

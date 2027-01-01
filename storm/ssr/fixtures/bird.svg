@@ -1,0 +1,19 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 114 114" width="114" height="114">
+  <!-- synthetic test character for SSR: a bird in profile, soft gradients, no outlines -->
+  <defs>
+    <radialGradient id="bd" cx="0.6" cy="0.35" r="0.75"><stop offset="0" stop-color="#5a98e0"/><stop offset="1" stop-color="#28599c"/></radialGradient>
+    <radialGradient id="hd" cx="0.55" cy="0.35" r="0.7"><stop offset="0" stop-color="#5f9de4"/><stop offset="1" stop-color="#2c5fa4"/></radialGradient>
+  </defs>
+  <rect width="114" height="114" fill="#fdf6e3"/>
+  <path d="M60,90 L57,104 M68,90 L70,104" stroke="#e08a2a" stroke-width="2.2" stroke-linecap="round"/>
+  <path d="M38,72 L8,88 L14,94 L42,82 Z" fill="#234f8a"/>
+  <ellipse cx="60" cy="70" rx="30" ry="23" transform="rotate(-12 60 70)" fill="url(#bd)"/>
+  <ellipse cx="68" cy="79" rx="17" ry="11" transform="rotate(-12 68 79)" fill="#d4e6f6"/>
+  <path d="M42,62 C54,56 72,62 80,74 C66,80 50,76 42,62 Z" fill="#1f4c86"/>
+  <path d="M93,38 L109,44 L93,49 Z" fill="#f2a33a"/>
+  <circle cx="79" cy="41" r="17" fill="url(#hd)"/>
+  <ellipse cx="88" cy="48" rx="4" ry="2.6" fill="#f2a0b0" opacity="0.8"/>
+  <circle cx="85" cy="37" r="4.2" fill="#ffffff"/>
+  <circle cx="86" cy="37" r="2.8" fill="#1a1a2a"/>
+  <circle cx="84.8" cy="35.8" r="0.9" fill="#ffffff"/>
+</svg>

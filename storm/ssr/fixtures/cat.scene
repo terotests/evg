@@ -1,0 +1,12 @@
+# Cat: the hypothesis (objects, primitives, order), written by eye.
+tail    tail    -      pts=84,93;97,86;99,74;95,66 wl=4,4,3,2 wr=3,3,3,2 tipRound=0.8 rootRound=0.3 color=#8d939b
+ellipse body    -      cx=57 cy=99 rx=29 ry=18 color=#9aa0a8
+ear     ear_l   -      pts=38,36;31,24;26,13 wl=9,5,1 wr=9,5,1 tipRound=0.1 rootRound=0.4 color=#a3a9b2
+ear     ear_r   -      pts=76,36;83,24;88,13 wl=9,5,1 wr=9,5,1 tipRound=0.1 rootRound=0.4 color=#a3a9b2
+ear     inner_l ear_l  pts=37,34;33,26;30,18 wl=5,3,1 wr=5,3,1 tipRound=0.1 rootRound=0.4 color=#e9a7b4
+ear     inner_r ear_r  pts=77,34;81,26;84,18 wl=5,3,1 wr=5,3,1 tipRound=0.1 rootRound=0.4 color=#e9a7b4
+head    head    -      cx=57 cy=57 rx=32 ry=26 color=#a3a9b2
+eye     eye_l   head   cx=44 cy=54 w=6.5 h=4.5 iris=3.5 pupil=1.2
+eye     eye_r   head   cx=70 cy=54 w=6.5 h=4.5 iris=3.5 pupil=1.2
+nose    nose    head   cx=57 cy=64.5 w=3.5 h=2.5 top=1.2 jaw=0.4
+mouth   mouth   head   x0=51 y0=71 x1=63 y1=71 upper=0.5 lower=3 tongueW=2.5 tongueH=1.2 cheekLX=-1.5 cheekLY=-1 cheekRX=1.5 cheekRY=-1

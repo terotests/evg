@@ -1,0 +1,534 @@
+; SPDX-License-Identifier: MIT
+
+; ==============================================================================
+; EvgStrokeCanvas.rgr — render brush strokes and compare against the target
+; ==============================================================================
+;
+; A round brush is a union of discs along the centreline, each disc as wide as
+; the brush model says at that point. Coverage is antialiased by distance
+; (r + 0.5 - d, clamped to 0..1), stamped with max() so a stroke never darkens
+; itself where its discs overlap. Each stroke's coverage is cached in its own
+; bounding box, so the optimiser can re-composite a small region with one
+; stroke left out (or changed) without re-rasterising anything else.
+;
+; Error is the sum of Euclidean RGB distances, 0..441 per pixel.
+; ==============================================================================
+
+Import "EvgStrokeTypes.rgr"
+
+class EvgStrokeCoverage {
+    def x0:int 0
+    def y0:int 0
+    def w:int 0
+    def h:int 0
+    def data:buffer (buffer_alloc 0)
+    ; per pixel shade (0 lit .. 255 shadow) for a stroke with a material
+    def shade:buffer (buffer_alloc 0)
+
+    Constructor () {
+    }
+
+    fn x1:int () {
+        return (x0 + w)
+    }
+
+    fn y1:int () {
+        return (y0 + h)
+    }
+}
+
+class EvgStrokeCanvas {
+    def w:int 0
+    def h:int 0
+    def bgR:double 255.0
+    def bgG:double 255.0
+    def bgB:double 255.0
+    def tr:[double]
+    def tg:[double]
+    def tb:[double]
+    ; z-ordered strokes and their cached coverage
+    def strokes:[EvgBrushStroke]
+    def covs:[EvgStrokeCoverage]
+    ; region scratch
+    def outR:[double]
+    def outG:[double]
+    def outB:[double]
+    ; optional per-pixel error weight (w*h), used while useWeights
+    def wt:[double]
+    def useWeights:boolean false
+
+    Constructor () {
+        def wv:[double]
+        wt = wv
+        def a:[double]
+        tr = a
+        def b:[double]
+        tg = b
+        def c:[double]
+        tb = c
+        def s:[EvgBrushStroke]
+        strokes = s
+        def v:[EvgStrokeCoverage]
+        covs = v
+        def o1:[double]
+        outR = o1
+        def o2:[double]
+        outG = o2
+        def o3:[double]
+        outB = o3
+    }
+
+    sfn create:EvgStrokeCanvas (w:int h:int) {
+        def c (new EvgStrokeCanvas())
+        c.w = w
+        c.h = h
+        def n:int (w * h)
+        def i:int 0
+        while (i < n) {
+            push c.outR 0.0
+            push c.outG 0.0
+            push c.outB 0.0
+            i = (i + 1)
+        }
+        return c
+    }
+
+    fn setTarget:void (r:[double] g:[double] b:[double]) {
+        tr = r
+        tg = g
+        tb = b
+    }
+
+    ; --- rasterising --------------------------------------------------------
+
+    fn coverageOf:EvgStrokeCoverage (s:EvgBrushStroke) {
+        def cov:EvgStrokeCoverage (this.shapeCoverage(s))
+        if ((s.shadeMode > 0) && (cov.w > 0)) {
+            cov.shade = (buffer_alloc (cov.w * cov.h))
+            def y:int 0
+            while (y < cov.h) {
+                def x:int 0
+                while (x < cov.w) {
+                    def i:int ((y * cov.w) + x)
+                    if ((buffer_get cov.data i) > 0) {
+                        def f:double (s.shadeAt(((to_double (cov.x0 + x)) + 0.5) ((to_double (cov.y0 + y)) + 0.5)))
+                        buffer_set cov.shade i (to_int ((f * 255.0) + 0.5))
+                    }
+                    x = (x + 1)
+                }
+                y = (y + 1)
+            }
+        }
+        return cov
+    }
+
+    fn shapeCoverage:EvgStrokeCoverage (s:EvgBrushStroke) {
+        def cov (new EvgStrokeCoverage())
+        def n:int (array_length s.sx)
+        if (n == 0) {
+            return cov
+        }
+        if (s.closed && (n > 2)) {
+            return (this.polygonCoverage(s.sx s.sy))
+        }
+        def pad:double ((s.maxWidth * 0.5) + 1.5)
+        def minX:double 1000000.0
+        def minY:double 1000000.0
+        def maxX:double (0.0 - 1000000.0)
+        def maxY:double (0.0 - 1000000.0)
+        def i:int 0
+        while (i < n) {
+            def x:double (itemAt s.sx i)
+            def y:double (itemAt s.sy i)
+            if (x < minX) {
+                minX = x
+            }
+            if (y < minY) {
+                minY = y
+            }
+            if (x > maxX) {
+                maxX = x
+            }
+            if (y > maxY) {
+                maxY = y
+            }
+            i = (i + 1)
+        }
+        def bx0:int (floor (minX - pad))
+        def by0:int (floor (minY - pad))
+        def bx1:int ((floor (maxX + pad)) + 1)
+        def by1:int ((floor (maxY + pad)) + 1)
+        if (bx0 < 0) {
+            bx0 = 0
+        }
+        if (by0 < 0) {
+            by0 = 0
+        }
+        if (bx1 > w) {
+            bx1 = w
+        }
+        if (by1 > h) {
+            by1 = h
+        }
+        if ((bx1 <= bx0) || (by1 <= by0)) {
+            return cov
+        }
+        cov.x0 = bx0
+        cov.y0 = by0
+        cov.w = (bx1 - bx0)
+        cov.h = (by1 - by0)
+        cov.data = (buffer_alloc (cov.w * cov.h))
+        buffer_fill cov.data 0 0 (cov.w * cov.h)
+        ; Stamp discs; spacing a quarter of the radius keeps the scallops on
+        ; the edge under 1/100 of the radius.
+        def lastX:double (0.0 - 1000.0)
+        def lastY:double (0.0 - 1000.0)
+        i = 0
+        while (i < n) {
+            def x:double (itemAt s.sx i)
+            def y:double (itemAt s.sy i)
+            def rr:double ((s.widthAt((itemAt s.st i))) * 0.5)
+            def gap:double (rr * 0.25)
+            if (gap < 0.5) {
+                gap = 0.5
+            }
+            def dx:double (x - lastX)
+            def dy:double (y - lastY)
+            def far:boolean (((dx * dx) + (dy * dy)) >= (gap * gap))
+            if (far || (i == (n - 1))) {
+                this.stampDisc(cov x y rr)
+                lastX = x
+                lastY = y
+            }
+            i = (i + 1)
+        }
+        return cov
+    }
+
+    ; Filled polygon (even-odd), antialiased: four sub-scanlines per pixel
+    ; row, exact horizontal coverage along each.
+    fn polygonCoverage:EvgStrokeCoverage (xs:[double] ys:[double]) {
+        def cov (new EvgStrokeCoverage())
+        def n:int (array_length xs)
+        def minX:double 1000000.0
+        def minY:double 1000000.0
+        def maxX:double (0.0 - 1000000.0)
+        def maxY:double (0.0 - 1000000.0)
+        def i:int 0
+        while (i < n) {
+            def x:double (itemAt xs i)
+            def y:double (itemAt ys i)
+            if (x < minX) {
+                minX = x
+            }
+            if (y < minY) {
+                minY = y
+            }
+            if (x > maxX) {
+                maxX = x
+            }
+            if (y > maxY) {
+                maxY = y
+            }
+            i = (i + 1)
+        }
+        def bx0:int (floor minX)
+        def by0:int (floor minY)
+        def bx1:int ((floor maxX) + 1)
+        def by1:int ((floor maxY) + 1)
+        if (bx0 < 0) {
+            bx0 = 0
+        }
+        if (by0 < 0) {
+            by0 = 0
+        }
+        if (bx1 > w) {
+            bx1 = w
+        }
+        if (by1 > h) {
+            by1 = h
+        }
+        if ((bx1 <= bx0) || (by1 <= by0)) {
+            return cov
+        }
+        cov.x0 = bx0
+        cov.y0 = by0
+        cov.w = (bx1 - bx0)
+        cov.h = (by1 - by0)
+        def acc:[double]
+        def total:int (cov.w * cov.h)
+        i = 0
+        while (i < total) {
+            push acc 0.0
+            i = (i + 1)
+        }
+        def py:int by0
+        def xsCross:[double]
+        while (py < by1) {
+            def sub:int 0
+            while (sub < 4) {
+                def sy:double ((to_double py) + (((to_double sub) + 0.5) / 4.0))
+                clear xsCross
+                def e:int 0
+                while (e < n) {
+                    def e2:int (e + 1)
+                    if (e2 >= n) {
+                        e2 = 0
+                    }
+                    def ay:double (itemAt ys e)
+                    def by:double (itemAt ys e2)
+                    if (((ay <= sy) && (by > sy)) || ((by <= sy) && (ay > sy))) {
+                        def ax:double (itemAt xs e)
+                        def bx:double (itemAt xs e2)
+                        push xsCross (ax + (((sy - ay) / (by - ay)) * (bx - ax)))
+                    }
+                    e = (e + 1)
+                }
+                def sorted:[double] (sort xsCross)
+                def k:int 0
+                while ((k + 1) < (array_length sorted)) {
+                    def xa:double (itemAt sorted k)
+                    def xb:double (itemAt sorted (k + 1))
+                    if (xa < (to_double bx0)) {
+                        xa = (to_double bx0)
+                    }
+                    if (xb > (to_double bx1)) {
+                        xb = (to_double bx1)
+                    }
+                    if (xb > xa) {
+                        def ca:int (floor xa)
+                        def cb:int (floor xb)
+                        def row:int ((py - by0) * cov.w)
+                        if (ca == cb) {
+                            def o0:int (row + (ca - bx0))
+                            set acc o0 ((itemAt acc o0) + ((xb - xa) * 0.25))
+                        } {
+                            def o1:int (row + (ca - bx0))
+                            set acc o1 ((itemAt acc o1) + (((to_double (ca + 1)) - xa) * 0.25))
+                            def cx:int (ca + 1)
+                            while (cx < cb) {
+                                def o2:int (row + (cx - bx0))
+                                set acc o2 ((itemAt acc o2) + 0.25)
+                                cx = (cx + 1)
+                            }
+                            if (cb < bx1) {
+                                def o3:int (row + (cb - bx0))
+                                set acc o3 ((itemAt acc o3) + ((xb - (to_double cb)) * 0.25))
+                            }
+                        }
+                    }
+                    k = (k + 2)
+                }
+                sub = (sub + 1)
+            }
+            py = (py + 1)
+        }
+        cov.data = (buffer_alloc total)
+        i = 0
+        while (i < total) {
+            def v:double (itemAt acc i)
+            if (v > 1.0) {
+                v = 1.0
+            }
+            buffer_set cov.data i (to_int ((v * 255.0) + 0.5))
+            i = (i + 1)
+        }
+        return cov
+    }
+
+    fn stampDisc:void (cov:EvgStrokeCoverage x:double y:double rr:double) {
+        def ext:double (rr + 1.0)
+        def ya:int (floor (y - ext))
+        def yb:int (floor (y + ext))
+        def xa:int (floor (x - ext))
+        def xb:int (floor (x + ext))
+        if (ya < cov.y0) {
+            ya = cov.y0
+        }
+        if (xa < cov.x0) {
+            xa = cov.x0
+        }
+        if (yb >= (cov.y0 + cov.h)) {
+            yb = ((cov.y0 + cov.h) - 1)
+        }
+        if (xb >= (cov.x0 + cov.w)) {
+            xb = ((cov.x0 + cov.w) - 1)
+        }
+        def py:int ya
+        while (py <= yb) {
+            def cy:double (((to_double py) + 0.5) - y)
+            def px:int xa
+            while (px <= xb) {
+                def cx:double (((to_double px) + 0.5) - x)
+                def d:double (sqrt ((cx * cx) + (cy * cy)))
+                def c:double ((rr + 0.5) - d)
+                if (c > 0.0) {
+                    if (c > 1.0) {
+                        c = 1.0
+                    }
+                    def v:int (to_int ((c * 255.0) + 0.5))
+                    def off:int (((py - cov.y0) * cov.w) + (px - cov.x0))
+                    if (v > (buffer_get cov.data off)) {
+                        buffer_set cov.data off v
+                    }
+                }
+                px = (px + 1)
+            }
+            py = (py + 1)
+        }
+    }
+
+    fn add:void (s:EvgBrushStroke) {
+        push strokes s
+        push covs (this.coverageOf(s))
+    }
+
+    fn refresh:void (i:int) {
+        set covs i (this.coverageOf((itemAt strokes i)))
+    }
+
+    ; --- compositing --------------------------------------------------------
+
+    sfn overlaps:boolean (c:EvgStrokeCoverage x0:int y0:int x1:int y1:int) {
+        if (c.w == 0) {
+            return false
+        }
+        if ((c.x0 + c.w) <= x0) {
+            return false
+        }
+        if ((c.y0 + c.h) <= y0) {
+            return false
+        }
+        if (c.x0 >= x1) {
+            return false
+        }
+        if (c.y0 >= y1) {
+            return false
+        }
+        return true
+    }
+
+    ; Composite every live stroke over the paper into out* for the region,
+    ; leaving out stroke `skip` (-1 = none) and drawing `alt` in place of
+    ; stroke `altIndex` (-1 = none).
+    fn composite:void (x0:int y0:int x1:int y1:int skip:int altIndex:int alt:EvgStrokeCoverage) {
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                def i:int ((y * w) + x)
+                set outR i bgR
+                set outG i bgG
+                set outB i bgB
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        def n:int (array_length strokes)
+        def k:int 0
+        while (k < n) {
+            def s:EvgBrushStroke (itemAt strokes k)
+            if (s.alive && (k != skip)) {
+                def c:EvgStrokeCoverage (itemAt covs k)
+                if (k == altIndex) {
+                    c = alt
+                }
+                if (EvgStrokeCanvas.overlaps(c x0 y0 x1 y1)) {
+                    this.paint(c s x0 y0 x1 y1)
+                }
+            }
+            k = (k + 1)
+        }
+    }
+
+    fn paint:void (c:EvgStrokeCoverage s:EvgBrushStroke x0:int y0:int x1:int y1:int) {
+        def ya:int c.y0
+        if (ya < y0) {
+            ya = y0
+        }
+        def yb:int (c.y0 + c.h)
+        if (yb > y1) {
+            yb = y1
+        }
+        def xa:int c.x0
+        if (xa < x0) {
+            xa = x0
+        }
+        def xb:int (c.x0 + c.w)
+        if (xb > x1) {
+            xb = x1
+        }
+        def cr:double (to_double s.r)
+        def cg:double (to_double s.g)
+        def cb:double (to_double s.b)
+        def shaded:boolean ((buffer_length c.shade) > 0)
+        def dr2:double ((to_double s.r2) - cr)
+        def dg2:double ((to_double s.g2) - cg)
+        def db2:double ((to_double s.b2) - cb)
+        def op:double (s.opacity / 255.0)
+        def y:int ya
+        while (y < yb) {
+            def x:int xa
+            def row:int ((y - c.y0) * c.w)
+            while (x < xb) {
+                def v:int (buffer_get c.data (row + (x - c.x0)))
+                if (v > 0) {
+                    def a:double ((to_double v) * op)
+                    def i:int ((y * w) + x)
+                    def keep:double (1.0 - a)
+                    def pr:double cr
+                    def pg:double cg
+                    def pb:double cb
+                    if shaded {
+                        def f:double ((to_double (buffer_get c.shade (row + (x - c.x0)))) / 255.0)
+                        pr = (cr + (dr2 * f))
+                        pg = (cg + (dg2 * f))
+                        pb = (cb + (db2 * f))
+                    }
+                    set outR i (((itemAt outR i) * keep) + (pr * a))
+                    set outG i (((itemAt outG i) * keep) + (pg * a))
+                    set outB i (((itemAt outB i) * keep) + (pb * a))
+                }
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+    }
+
+    fn errorIn:double (x0:int y0:int x1:int y1:int) {
+        def sum:double 0.0
+        def y:int y0
+        while (y < y1) {
+            def x:int x0
+            while (x < x1) {
+                def i:int ((y * w) + x)
+                def dr:double ((itemAt outR i) - (itemAt tr i))
+                def dg:double ((itemAt outG i) - (itemAt tg i))
+                def db:double ((itemAt outB i) - (itemAt tb i))
+                def e:double (sqrt (((dr * dr) + (dg * dg)) + (db * db)))
+                if useWeights {
+                    e = (e * (itemAt wt i))
+                }
+                sum = (sum + e)
+                x = (x + 1)
+            }
+            y = (y + 1)
+        }
+        return sum
+    }
+
+    fn regionError:double (x0:int y0:int x1:int y1:int skip:int altIndex:int alt:EvgStrokeCoverage) {
+        this.composite(x0 y0 x1 y1 skip altIndex alt)
+        return (this.errorIn(x0 y0 x1 y1))
+    }
+
+    fn totalError:double () {
+        def none (new EvgStrokeCoverage())
+        return (this.regionError(0 0 w h (0 - 1) (0 - 1) none))
+    }
+
+    fn renderAll:void () {
+        def none (new EvgStrokeCoverage())
+        this.composite(0 0 w h (0 - 1) (0 - 1) none)
+    }
+}
