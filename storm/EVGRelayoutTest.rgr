@@ -281,6 +281,7 @@ class RelayoutCheck {
 
         this.shrunkTwice()
         this.keptInViewport()
+        this.keptAfterFixed()
 
         print ""
         print ((("passed=" + (to_string passed)) + " failed=") + (to_string failed))
@@ -366,6 +367,43 @@ class RelayoutCheck {
         this.plainAt(pg 332.0)
         this.ok("…after which the same size is answered from it again"
             box.layoutSkipped)
+    }
+
+    ; A kept box whose first child is fixed (a menu button after a hidden
+    ; fixed checkbox), moved by what comes over it: its other children go
+    ; with it, once, however many times it is laid out after.
+    fn keptAfterFixed:void () {
+        def pg (EVGElement.createDiv())
+        def over (EVGElement.createDiv())
+        over.setAttribute("width" "300px")
+        over.setAttribute("height" "10px")
+        pg.addChild(over)
+        def box (EVGElement.createDiv())
+        box.setAttribute("width" "300px")
+        box.setAttribute("height" "100px")
+        def fixed (EVGElement.createDiv())
+        fixed.setAttribute("position" "fixed")
+        fixed.setAttribute("top" "-100px")
+        fixed.setAttribute("left" "0px")
+        fixed.setAttribute("width" "10px")
+        fixed.setAttribute("height" "10px")
+        box.addChild(fixed)
+        def kid (EVGElement.createDiv())
+        kid.setAttribute("width" "50px")
+        kid.setAttribute("height" "20px")
+        box.addChild(kid)
+        pg.addChild(box)
+        this.plainAt(pg 900.0)
+        box.keepLayout = true
+        box.layoutClean = true
+        kid.layoutClean = true
+        over.setAttribute("height" "30px")
+        this.plainAt(pg 900.0)
+        this.plainAt(pg 900.0)
+        this.ok("a kept box after a fixed first child is moved once with the flow"
+            (box.layoutSkipped && ((this.near(box.calculatedY 30.0)) && (this.near(kid.calculatedY 30.0)))))
+        this.ok("…and the fixed child stays at the viewport's place"
+            (this.near(fixed.calculatedY -100.0)))
     }
 
     sfn m@(main):void () {
