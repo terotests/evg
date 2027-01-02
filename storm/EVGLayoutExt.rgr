@@ -67,6 +67,12 @@ class EVGLayoutExt {
         return f
     }
 
+    ; whether an absolute child (css set) is laid out by its containing
+    ; block further up, and its own parent's layout leaves it alone
+    fn placedLater:boolean (child:EVGElement) {
+        return false
+    }
+
     ; the static top of the absolute child at `index` (css set) down a column
     fn staticTop:double (lay:EVGLayout parent:EVGElement index:int currentY:double startY:double) {
         return startY

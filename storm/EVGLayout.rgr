@@ -1890,6 +1890,12 @@ class EVGLayout {
     ; The same child under a flex or block parent was placed correctly, which is
     ; what made it look like a `path` bug rather than a grid one.
     fn layoutOutOfFlowChild:void (parent:EVGElement child:EVGElement innerWidth:double innerHeight:double startX:double startY:double alongRow:boolean) {
+            ; (a box its containing block further up places on both axes is
+            ; laid out there, once: here it was laid out for nothing, twice
+            ; when this parent's height came from its content)
+            if ((!null? child.css) && (ext.placedLater(child))) {
+                return
+            }
             ; A FIXED BOX IS POSITIONED AGAINST THE VIEWPORT, not against
             ; this parent: its `top`, `right`, `bottom` and `left` and every
             ; percentage inside it resolve against the page, and its origin
