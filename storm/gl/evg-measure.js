@@ -66,6 +66,9 @@ export function cssFamilyList(family, keep) {
       continue;
     }
     if (f.endsWith("-Bold") && !(keep && keep.has(f))) f = f.slice(0, -5);
+    // (a semibold face named by weight, "Arial-Semibold": the weight goes
+    // as 600, semiboldOf, and the browser picks the face)
+    if (f.endsWith("-Semibold") && !(keep && keep.has(f))) f = f.slice(0, -9);
     out.push(`"${f.replace(/["\\]/g, "")}"`);
   }
   return out.join(", ");
@@ -114,7 +117,7 @@ export function createCanvasMeasurer(mod, opts = {}) {
   const spec = (family, size, bold, italic) => {
     const named = cssFamilyList(family, loaded);
     const fam = named ? `${named}, ${fallbackStack}` : fallbackStack;
-    return `${italic ? "italic " : ""}${bold ? "bold " : ""}${size}px ${fam}`;
+    return `${italic ? "italic " : ""}${bold ? "bold " : /-Semibold$/.test(family || "") ? "600 " : ""}${size}px ${fam}`;
   };
 
   const setFont = (s) => {

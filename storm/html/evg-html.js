@@ -101,6 +101,9 @@ export function cssFamilyList(family, keep) {
       continue;
     }
     if (f.endsWith("-Bold") && !(keep && keep.has(f))) f = f.slice(0, -5);
+    // (a semibold face named by weight, "Arial-Semibold": the weight goes
+    // as 600, semiboldOf, and the browser picks the face)
+    if (f.endsWith("-Semibold") && !(keep && keep.has(f))) f = f.slice(0, -9);
     out.push(`"${f.replace(/["\\]/g, "")}"`);
   }
   return out.join(", ");
@@ -132,7 +135,7 @@ const familyOf = (c) => cssFamilyList(c.font);
 const withFallback = (named) => (named ? `${named}, ${fallbackStack}` : fallbackStack);
 
 function fontSpec(c) {
-  return `${c.italic ? "italic " : ""}${c.weight ? c.weight + " " : ""}${c.size}px ${withFallback(familyOf(c))}`;
+  return `${c.italic ? "italic " : ""}${c.weight ? c.weight + " " : /-Semibold$/.test(c.font || "") ? "600 " : ""}${c.size}px ${withFallback(familyOf(c))}`;
 }
 
 // Face metrics per font spec. `fontBoundingBox*` is a property of the FACE at
@@ -623,6 +626,7 @@ export function renderDisplayList(target, doc, opts = {}) {
                 ` font-family="${esc(withFallback(familyOf(c)))}"` +
                 ` font-size="${n(c.size)}"`;
         if (c.weight) a += ` font-weight="${esc(c.weight)}"`;
+        else if (/-Semibold$/.test(c.font || "")) a += ` font-weight="600"`;
         if (c.italic) a += ` font-style="italic"`;
         // CSS letter-spacing: the advance after each character, which the
         // layout measured the run with

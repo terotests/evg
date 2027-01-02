@@ -130,6 +130,31 @@ class TextOverflowCheck {
         this.ok("…" ((eng.ellipsizeSpaced(long "Noto Sans" 14.0 2.0 0.0)) == "…"))
         this.ok("trailing space before … is dropped" ((indexOf (eng.ellipsizeSpaced("ab      cdefghijklmnopqrstuvwxyz" "Noto Sans" 14.0 ((eng.measureRun("ab   …" "Noto Sans" 14.0)).width) 0.0)) " …") < 0))
 
+        print "-- a one-line label's min-content width is its whole line"
+        ; (a table's header cells, nowrap, in auto columns narrower than
+        ; the texts: each column as wide as its text, the grid overflows)
+        def g:EVGElement (EVGElement.createDiv())
+        g.className = "card"
+        def ga (EVGElement.createSpan())
+        ga.className = "name"
+        ga.textContent = "CErXes register VM"
+        ga.elementType = 1
+        g.addChild(ga)
+        def gb (EVGElement.createSpan())
+        gb.className = "name"
+        gb.textContent = "QuickJS C to WASM"
+        gb.elementType = 1
+        g.addChild(gb)
+        def gs (new EVGStyleSheet())
+        gs.parse(".card { display: grid; grid-template-columns: auto auto; width: 100px; } .name { font-size: 14px; white-space: nowrap; }\n")
+        gs.setViewport(400.0 300.0 false)
+        gs.applyTree(g "")
+        def glay (new EVGLayout())
+        glay.setPageSize(400.0 300.0)
+        glay.layout(g)
+        def wa:double ((eng.measureRun(ga.textContent (ga.effectiveFontFamily()) 14.0)).width)
+        this.ok(("first column holds its line: " + (to_string gb.calculatedX) + " >= " + (to_string wa)) ((gb.calculatedX - g.calculatedX) >= (wa - 0.5)))
+
         print ""
         print ((("Passed: " + (to_string passed)) + "  Failed: ") + (to_string failed))
         if (failed > 0) {
