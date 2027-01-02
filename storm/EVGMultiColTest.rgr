@@ -152,6 +152,9 @@ class MultiColCheck {
         this.layoutAt(page5 100.0 600.0)
         this.ok("a column-width wider than the box: one column, 40 tall" (this.near(mc5.calculatedHeight 40.0)))
 
+        this.keptBeside("two kept boxes left of three: as laid out fresh" false)
+        this.keptBeside("the same with a box in each" true)
+
         print ""
         print ((("Passed: " + (to_string passed)) + "  Failed: ") + (to_string failed))
         if (failed > 0) {
@@ -159,6 +162,78 @@ class MultiColCheck {
         } {
             print "OK"
         }
+    }
+
+    fn head:EVGElement (deep:boolean) {
+        def h:EVGElement (EVGElement.createDiv())
+        if deep {
+            h.addChild(this.row(26))
+        } {
+            h = (this.row(26))
+        }
+        h.setAttribute("margin-top" "19px")
+        h.setAttribute("margin-bottom" "19px")
+        return h
+    }
+    fn columns:EVGElement (kids:[EVGElement]) {
+        def page (EVGElement.createDiv())
+        page.setAttribute("width" "400px")
+        def mc (EVGElement.createDiv())
+        mc.setAttribute("flex-direction" "column")
+        mc.setAttribute("multicol" "3 16 -1")
+        def i:int 0
+        while (i < (array_length kids)) {
+            mc.addChild((itemAt kids i))
+            i = (i + 1)
+        }
+        ; (an outline's box, as RangerDOM makes it)
+        def ring (EVGElement.createDiv())
+        ring.setAttribute("position" "absolute")
+        ring.setAttribute("top" "-1px")
+        ring.setAttribute("right" "-1px")
+        ring.setAttribute("bottom" "-1px")
+        ring.setAttribute("left" "-1px")
+        mc.addChild(ring)
+        page.addChild(mc)
+        this.layoutAt(page 400.0 600.0)
+        return mc
+    }
+    fn place:string (e:EVGElement) {
+        return (((("" + e.calculatedX) + ",") + e.calculatedY) + ((" " + e.calculatedWidth) + ("x" + e.calculatedHeight)))
+    }
+
+    ; A box taken out from between two kept ones (RangerDOM's kept
+    ; elements): the columns are those of a page laid out for the first time.
+    fn keptBeside:void (name:string deep:boolean) {
+        def a:EVGElement (this.head(deep))
+        def b:EVGElement (this.head(deep))
+        def was:[EVGElement]
+        push was a
+        push was (this.row(400))
+        push was b
+        def mc0:EVGElement (this.columns(was))
+        a.keepLayout = true
+        a.layoutClean = true
+        b.keepLayout = true
+        b.layoutClean = true
+        def now:[EVGElement]
+        push now a
+        push now b
+        def mc1:EVGElement (this.columns(now))
+        def fresh:[EVGElement]
+        def fa:EVGElement (this.head(deep))
+        def fb:EVGElement (this.head(deep))
+        push fresh fa
+        push fresh fb
+        def mc2:EVGElement (this.columns(fresh))
+        def ring:EVGElement (mc1.getChild(2))
+        this.ok((name + ", its outline around it") (this.near(ring.calculatedHeight (mc1.calculatedHeight + 2.0))))
+        def got:string (((this.place(mc1)) + (" | " + (this.place(a)))) + (" | " + (this.place(b))))
+        def want:string (((this.place(mc2)) + (" | " + (this.place(fa)))) + (" | " + (this.place(fb))))
+        if (got != want) {
+            print (((("  kept  " + got) + "\n  fresh ") + want))
+        }
+        this.ok(name (got == want))
     }
 
     sfn m@(main):void () {

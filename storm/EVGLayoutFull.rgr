@@ -436,6 +436,19 @@ class EVGLayoutFull {
             }
             element.calculatedInnerHeight = ch
             element.calculatedHeight = (ch + (element.box.getVerticalChrome()))
+            ; (an absolute box as tall as this one was laid out for the
+            ; height its content had in one column: an outline's box)
+            def sx:double ((element.calculatedX + element.box.borderWidthPx) + element.box.paddingLeftPx)
+            def ai:int 0
+            while (ai < childCount) {
+                def ac:EVGElement (element.getChild(ai))
+                if ((ac.isAbsolute && ((ac.isFixedPosition()) == false)) && (EVGLayout.followsHeight(ac))) {
+                    ac.resetLayoutNow()
+                    ac.resolveUnits(w ch)
+                    lay.layoutOutOfFlowChild(element ac w ch sx top (element.flexDirection != "column"))
+                }
+                ai = (ai + 1)
+            }
         }
     }
 
