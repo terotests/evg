@@ -326,8 +326,10 @@ class EVGLayout {
         el.boundsFresh = true
         ; Where the first child sits relative to the box, for a kept subtree
         ; to be moved by — see `EVGElement.kidOffX`.
-        if ((el.getChildCount()) > 0) {
-            def k0:EVGElement (el.getChild(0))
+        ; (the first that moves with the flow: a fixed one stays where it is)
+        def at0:int (EVGLayout.firstFlowKid(el))
+        if (at0 >= 0) {
+            def k0:EVGElement (el.getChild(at0))
             el.kidOffX = (k0.calculatedX - el.calculatedX)
             el.kidOffY = (k0.calculatedY - el.calculatedY)
         }
@@ -5283,6 +5285,24 @@ class EVGLayout {
         return (this.intrinsicWidth(el true))
     }
 
+    ; The first child a kept subtree's place is read from: not a fixed box,
+    ; which is not moved with the flow (`moveSubtreeKeepFixed`). Read from
+    ; one, the subtree was moved by its whole offset again at each layout (a
+    ; header's menu button after a hidden fixed checkbox went off the page).
+    ; -1 when every child is fixed, or there is none.
+    sfn firstFlowKid:int (el:EVGElement) {
+        def i:int 0
+        def n:int (el.getChildCount())
+        while (i < n) {
+            def kid:EVGElement (el.getChild(i))
+            if ((kid.isFixedPosition()) == false) {
+                return i
+            }
+            i = (i + 1)
+        }
+        return -1
+    }
+
     ; A kept subtree's box put at (x, y): the flow wrote it there before
     ; the call, or means it at the origin to move it after. What is under it
     ; follows by the difference between where the first child is and where
@@ -5292,8 +5312,9 @@ class EVGLayout {
         element.calculatedX = x
         element.calculatedY = y
         def n:int (element.getChildCount())
-        if (n > 0) {
-            def k0:EVGElement (element.getChild(0))
+        def at0:int (EVGLayout.firstFlowKid(element))
+        if (at0 >= 0) {
+            def k0:EVGElement (element.getChild(at0))
             def dx:double ((x + element.kidOffX) - k0.calculatedX)
             def dy:double ((y + element.kidOffY) - k0.calculatedY)
             if ((dx != 0.0) || (dy != 0.0)) {
