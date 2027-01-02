@@ -5523,6 +5523,26 @@ class EVGLayoutFull {
         return colSpec
     }
 
+    ; (the one placeOuterAbs lays out now)
+    def outerNow@(optional):EVGElement
+
+    ; (an absolute box its containing block further up places on both axes)
+    fn placedLater:boolean (child:EVGElement) {
+        def css:EVGCssExtra (EVGLayoutFull.cx(child))
+        if ((css.cbOuterX && css.cbOuterY) == false) {
+            return false
+        }
+        if (child.isFixedPosition()) {
+            return false
+        }
+        if (!null? outerNow) {
+            if ((unwrap outerNow) == child) {
+                return false
+            }
+        }
+        return true
+    }
+
     ; Lays the absolute boxes under `node` whose containing block is `cb`
     ; (cb-outer) out again in it, along the axes they have an inset on; the
     ; other axis keeps the static place they got in their parent. A box
@@ -5538,9 +5558,16 @@ class EVGLayoutFull {
                 def oldW:double c.calculatedWidth
                 def sx:double ((cb.calculatedX + cb.box.borderWidthPx) + cb.box.paddingLeftPx)
                 def sy:double ((cb.calculatedY + cb.box.borderWidthPx) + cb.box.paddingTopPx)
-                c.unitsResolved = false
+                ; (from a clean slate: it was laid out for the room its parent
+                ; has, and the percentages in it with it. yle.fi's menu, as
+                ; wide as the page, had its `width: 100%` from the button it
+                ; is under)
+                c.resetLayoutNow()
                 c.resolveUnits(cb.calculatedInnerWidth cb.calculatedInnerHeight)
+                outerNow = c
                 lay.layoutOutOfFlowChild(cb c cb.calculatedInnerWidth cb.calculatedInnerHeight sx sy true)
+                def noneNow@(optional):EVGElement
+                outerNow = noneNow
                 def dx:double 0.0
                 def dy:double 0.0
                 if ((EVGLayoutFull.cx(c)).cbOuterX == false) {

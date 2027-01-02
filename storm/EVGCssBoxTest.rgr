@@ -72,8 +72,45 @@ class CssBoxCheck {
         return page
     }
 
+    ; An absolute box (inset on both axes) in a narrow button, its containing
+    ; block further up: as wide as that block, and so the percentages in it,
+    ; at the first layout and when laid out again.
+    fn outerPlaced:void () {
+        def page (EVGElement.createDiv())
+        def block (EVGElement.createDiv())
+        block.setAttribute("width" "300px")
+        block.setAttribute("height" "200px")
+        block.setAttribute("position" "relative")
+        block.setAttribute("cb" "true")
+        def button (EVGElement.createDiv())
+        button.setAttribute("width" "40px")
+        def menu (EVGElement.createDiv())
+        menu.setAttribute("position" "absolute")
+        menu.setAttribute("cb-outer" "xy")
+        menu.setAttribute("top" "10px")
+        menu.setAttribute("left" "0px")
+        menu.setAttribute("width" "100%")
+        def row (EVGElement.createDiv())
+        row.setAttribute("width" "100%")
+        def half (EVGElement.createDiv())
+        half.setAttribute("width" "50%")
+        half.setAttribute("height" "20px")
+        row.addChild(half)
+        menu.addChild(row)
+        button.addChild(menu)
+        block.addChild(button)
+        page.addChild(block)
+        this.layoutAt(page 600.0 600.0)
+        this.ok("an absolute box of a block further up is as wide as that block" (this.near(menu.calculatedWidth 300.0)))
+        this.ok("...and percentages in it are of it, not of its parent's room" ((this.near(row.calculatedWidth 300.0)) && (this.near(half.calculatedWidth 150.0))))
+        this.ok("...and it is as tall as its content, at its top" ((this.near(menu.calculatedHeight 20.0)) && (this.near(menu.calculatedY 10.0))))
+        this.layoutAt(page 600.0 600.0)
+        this.ok("...laid out again alike" ((this.near(half.calculatedWidth 150.0)) && (this.near(half.calculatedY 10.0))))
+    }
+
     fn run:void () {
         print "EVGCssBoxTest"
+        this.outerPlaced()
 
         ; --- 1. placing in a grid cell -----------------------------------------
         def c1 (EVGElement.createDiv())

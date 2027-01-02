@@ -49,6 +49,17 @@ class EVGTextLine {
     }
 }
 
+; The part of a cache key before the text, for one size and width
+; (EVGTextEngine.prefixOf).
+class EVGTextKey {
+    def kind:string ""
+    def family:string ""
+    def measure:string ""
+    def size:double -1.0
+    def max:double -1.0
+    def prefix:string ""
+}
+
 ; One cached wrap. A map cannot hold a list directly, so the lines live in a
 ; store beside the index and this is what the store holds.
 class EVGWrapEntry {
@@ -110,6 +121,7 @@ class EVGTextEngine {
     ; is for: two doubles turned into strings and six joins, per word. Five
     ; comparisons and one join instead.
     def keyPrefix:string ""
+    def prefixes:[EVGTextKey]
     def keyKind:string ""
     def keyFamily:string ""
     def keySize:double -1.0
@@ -184,10 +196,42 @@ class EVGTextEngine {
             keySize = fontSize
             keyMax = maxWidth
             keyMeasure = mk
-            keyPrefix = (kind + "\n" + (EVGTextEngine.numKey(fontSize)) + "\n" + (EVGTextEngine.numKey(maxWidth))
-                + "\n" + mk + "\n" + fontFamily + "\n")
+            keyPrefix = (this.prefixOf(mk))
         }
         return (keyPrefix + text)
+    }
+
+    ; The prefix for the key fields just set. The last ones are held by a
+    ; number made of the sizes: a page goes over the same few hundred pairs
+    ; of size and width again at each layout, and writing a width like
+    ; 234.67 as text was a third of laying out a page whose texts are all
+    ; measured already.
+    fn prefixOf:string (mk:string) {
+        def slots:int 256
+        if ((array_length prefixes) == 0) {
+            def k:int 0
+            while (k < slots) {
+                push prefixes (new EVGTextKey())
+                k = (k + 1)
+            }
+        }
+        def mix:double ((keyMax * 1021.0) + (keySize * 37.13))
+        if (((mix >= 0.0) && (mix < 1000000000.0)) == false) {
+            mix = 0.0
+        }
+        def e:EVGTextKey (itemAt prefixes ((to_int mix) % slots))
+        if (((((e.size == keySize) && (e.max == keyMax)) && (e.kind == keyKind)) && (e.family == keyFamily)) && (e.measure == mk)) {
+            return e.prefix
+        }
+        def p:string (keyKind + "\n" + (EVGTextEngine.numKey(keySize)) + "\n" + (EVGTextEngine.numKey(keyMax))
+                + "\n" + mk + "\n" + keyFamily + "\n")
+        e.size = keySize
+        e.max = keyMax
+        e.kind = keyKind
+        e.family = keyFamily
+        e.measure = mk
+        e.prefix = p
+        return p
     }
 
     ; A size as a key, exactly: a whole number of 1/1024 px (what sizes and
