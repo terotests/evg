@@ -1476,6 +1476,11 @@ class EVGElement {
         layoutSkipped = false
         boundsFresh = false
         overlayScanned = false
+        ; (its sizes go below, so they are not what the next call in this
+        ; pass may note as the layout of other inputs, `altKept`: columns
+        ; lay their content out twice, and a box kept in the next pass
+        ; answered the first of them with a height of 0)
+        laidPass = -1
         calculatedX = 0.0
         calculatedY = 0.0
         calculatedWidth = 0.0
