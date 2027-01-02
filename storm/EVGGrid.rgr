@@ -473,10 +473,19 @@ class EVGGridTemplate {
             return
         }
         def inner:string (substring tok 7 close)
+        ; (the comma outside any parentheses: a calc() min may hold max(a, b))
         def comma:int 0 - 1
+        def depth:int 0
         def j:int 0
         while (j < (strlen inner)) {
-            if ((charAt inner j) == 44) {
+            def cj:int (charAt inner j)
+            if (cj == 40) {
+                depth = (depth + 1)
+            }
+            if (cj == 41) {
+                depth = (depth - 1)
+            }
+            if ((cj == 44) && (depth == 0)) {
                 comma = j
                 j = (strlen inner)
             } {
@@ -547,10 +556,19 @@ class EVGGridTemplate {
             return
         }
         def inner:string (substring tok 7 close)
+        ; (the comma outside any parentheses: a calc() min may hold max(a, b))
         def comma:int 0 - 1
+        def depth:int 0
         def j:int 0
         while (j < (strlen inner)) {
-            if ((charAt inner j) == 44) {
+            def cj:int (charAt inner j)
+            if (cj == 40) {
+                depth = (depth + 1)
+            }
+            if (cj == 41) {
+                depth = (depth - 1)
+            }
+            if ((cj == 44) && (depth == 0)) {
                 comma = j
                 j = (strlen inner)
             } {

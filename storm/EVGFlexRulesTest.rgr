@@ -436,6 +436,26 @@ class FlexRulesCheck {
         def c13:EVGElement (r13b.getChild(0))
         this.ok("calc(100% - 40px) is the row less 40px" (((c13.calculatedWidth - 560.0) < 0.5) && ((560.0 - c13.calculatedWidth) < 0.5)))
 
+        ; (calc() with max(), min(), clamp(), parentheses and a quotient is
+        ; evaluated against the percentage base when it is resolved)
+        EVGReject.clearNotes()
+        def good2:[string]
+        push good2 "width:calc(max(100px, (100% - 200px) / 2) + min(10px, 5%));height:40px"
+        def r13c (this.row("600px" good2))
+        def l13c (this.lay(r13c))
+        def c13c:EVGElement (r13c.getChild(0))
+        this.ok("calc(max(100px, (100% - 200px) / 2) + min(10px, 5%)) in 600px is 210px" (((c13c.calculatedWidth - 210.0) < 0.5) && ((210.0 - c13c.calculatedWidth) < 0.5)))
+        def u13:EVGUnit (EVGUnit.parse("calc(clamp(50px, 10% * 3, 120px) - 4px)"))
+        u13.resolve(300.0 16.0)
+        this.ok("calc(clamp(50px, 10% * 3, 120px) - 4px) of 300px is 86px" (((u13.pixels - 86.0) < 0.5) && ((86.0 - u13.pixels) < 0.5)))
+        def g13:EVGGridTemplate (EVGGridTemplate.parse("minmax(calc(max(0px, 30px) + 10px), auto) 1fr auto"))
+        this.ok("a minmax() whose min holds max(a, b) is one track, no error" ((g13.hadError == false) && ((g13.count()) == 3)))
+        def m13:EVGUnit (EVGUnit.parse("min(50%, 120px)"))
+        m13.resolve(200.0 16.0)
+        this.ok("min(50%, 120px) of 200px is 100px" (((m13.pixels - 100.0) < 0.5) && ((100.0 - m13.pixels) < 0.5)))
+        def e13:EVGUnit (EVGUnit.parse("calc(max(1em, 10px))"))
+        this.ok("an em inside max() still leaves the unit unset" (e13.isSet == false))
+
         EVGReject.clearNotes()
         def ar:[string]
         push ar "width:200px;height:40px;shape-outside:circle(50%)"

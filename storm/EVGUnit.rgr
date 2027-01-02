@@ -80,6 +80,10 @@ class EVGUnit {
     ; calc() of pixels and a percentage: a percent unit whose pixels add
     ; this on top (calc(200px + 20%))
     def calcPx:double 0.0
+    ; a calc() that is not a percent plus pixels (EVGCalc): evaluated
+    ; against the percentage base when resolved; value and calcPx hold a
+    ; straight-line guess for code that reads them directly
+    def calcExpr:string ""
     ; fit-content(<length-percentage>): a fit-content unit (type 6) whose
     ; room is this length (px, or % of the room when fitArgPct) instead of
     ; the available space, CSS Sizing 3 3.2; -1 with the plain keyword
@@ -239,6 +243,10 @@ class EVGUnit {
         ; pixel offset (any other term leaves the unit unset)
         if ((indexOf trimmed "calc(") == 0) {
             return (EVGUnit.parseCalc(trimmed))
+        }
+        ; min(), max() and clamp() on their own: the same as inside calc()
+        if ((((indexOf trimmed "min(") == 0) || ((indexOf trimmed "max(") == 0)) || ((indexOf trimmed "clamp(") == 0)) {
+            return (EVGUnit.parseCalcExpr(trimmed))
         }
 
         ; fit-content: the box is as wide as what it holds. Not the same as
@@ -437,6 +445,26 @@ class EVGUnit {
         return unit
     }
     
+    ; any calc(), min(), max() or clamp() EVGCalc can evaluate; unset if not
+    sfn parseCalcExpr:EVGUnit (str:string) {
+        def unit (new EVGUnit())
+        if (EVGCalc.valid(str)) {
+            def v0:double (EVGCalc.eval(str 0.0))
+            def v1:double (EVGCalc.eval(str 1000.0))
+            unit.isSet = true
+            if ((v0 == v1) && ((indexOf str "%") < 0)) {
+                unit.unitType = 0
+                unit.value = v0
+                return unit
+            }
+            unit.unitType = 1
+            unit.value = ((v1 - v0) / 10.0)
+            unit.calcPx = v0
+            unit.calcExpr = str
+        }
+        return unit
+    }
+
     sfn parseCalc:EVGUnit (str:string) {
         def unit (new EVGUnit())
         def n:int (strlen str)
@@ -484,7 +512,7 @@ class EVGUnit {
             i = (i + 1)
         }
         if (ok == false) {
-            return unit
+            return (EVGUnit.parseCalcExpr(str))
         }
         unit.isSet = true
         unit.value = pct
@@ -518,6 +546,10 @@ class EVGUnit {
         
         ; PERCENT
         if (unitType == 1) {
+            if ((strlen calcExpr) > 0) {
+                pixels = (EVGCalc.eval(calcExpr parentSize))
+                return
+            }
             pixels = (((parentSize * value) / 100.0) + calcPx)
             return
         }
@@ -580,6 +612,9 @@ class EVGUnit {
         ; For percentage on height property, use parentHeight
         if (unitType == 1) {
             pixels = (((parentHeight * value) / 100.0) + calcPx)
+            if ((strlen calcExpr) > 0) {
+                pixels = (EVGCalc.eval(calcExpr parentHeight))
+            }
             ; (of a height still unknown it is nothing, as a bare % is)
             if (parentHeight <= 0.0) {
                 pixels = 0.0
@@ -675,5 +710,264 @@ class EVGUnit {
             return ((to_string value) + "vh")
         }
         return (to_string value)
+    }
+}
+
+; calc() with more than px and % terms added together: products and
+; quotients with numbers, nested calc() and parentheses, min(), max() and
+; clamp(). Starlight's header writes its first grid column as
+; `minmax(calc(a + max(0px, calc((100% + b - c) / 2) - d)), auto)`. The value
+; depends on the percentage base in a way a percent plus pixels cannot say,
+; so the unit keeps the expression and evaluates it when it is resolved.
+; Lengths are px and %; anything else makes the whole value invalid (unset).
+class EVGCalc {
+    def s:string ""
+    def n:int 0
+    def i:int 0
+    def bad:boolean false
+    def base:double 0.0
+
+    sfn eval:double (expr:string base:double) {
+        def c (new EVGCalc())
+        c.s = expr
+        c.n = (strlen expr)
+        c.i = 0
+        c.bad = false
+        c.base = base
+        def v:double (c.sum())
+        c.skip()
+        if (c.i < c.n) {
+            c.bad = true
+        }
+        if c.bad {
+            return -99999999.0
+        }
+        return v
+    }
+
+    ; whether the expression can be evaluated at all
+    sfn valid:boolean (expr:string) {
+        return ((EVGCalc.eval(expr 100.0)) != -99999999.0)
+    }
+
+    fn skip:void () {
+        while (i < n) {
+            def c:int (charAt s i)
+            if ((((c == 32) || (c == 9)) || (c == 10)) || (c == 13)) {
+                i = (i + 1)
+            } {
+                return
+            }
+        }
+    }
+
+    fn sum:double () {
+        def v:double (this.product())
+        while (bad == false) {
+            this.skip()
+            if (i >= n) {
+                return v
+            }
+            def c:int (charAt s i)
+            if (c == 43) {
+                i = (i + 1)
+                v = (v + (this.product()))
+            } {
+                if (c == 45) {
+                    i = (i + 1)
+                    v = (v - (this.product()))
+                } {
+                    return v
+                }
+            }
+        }
+        return v
+    }
+
+    fn product:double () {
+        def v:double (this.factor())
+        while (bad == false) {
+            this.skip()
+            if (i >= n) {
+                return v
+            }
+            def c:int (charAt s i)
+            if (c == 42) {
+                i = (i + 1)
+                v = (v * (this.factor()))
+            } {
+                if (c == 47) {
+                    i = (i + 1)
+                    def d:double (this.factor())
+                    if (d == 0.0) {
+                        bad = true
+                        return 0.0
+                    }
+                    v = (v / d)
+                } {
+                    return v
+                }
+            }
+        }
+        return v
+    }
+
+    ; the arguments of min() / max() / clamp(), up to the closing parenthesis
+    fn args:[double] () {
+        def out:[double]
+        while (bad == false) {
+            push out (this.sum())
+            this.skip()
+            if (i >= n) {
+                bad = true
+                return out
+            }
+            def c:int (charAt s i)
+            i = (i + 1)
+            if (c == 41) {
+                return out
+            }
+            if (c != 44) {
+                bad = true
+                return out
+            }
+        }
+        return out
+    }
+
+    fn factor:double () {
+        this.skip()
+        if (i >= n) {
+            bad = true
+            return 0.0
+        }
+        def c:int (charAt s i)
+        if (c == 40) {
+            i = (i + 1)
+            def pv:double (this.sum())
+            this.skip()
+            if ((i >= n) || ((charAt s i) != 41)) {
+                bad = true
+                return 0.0
+            }
+            i = (i + 1)
+            return pv
+        }
+        if (c == 45) {
+            i = (i + 1)
+            return (0.0 - (this.factor()))
+        }
+        if (c == 43) {
+            i = (i + 1)
+            return (this.factor())
+        }
+        ; a function name
+        if (((c >= 97) && (c <= 122)) || ((c >= 65) && (c <= 90))) {
+            def st:int i
+            while ((i < n) && ((charAt s i) != 40)) {
+                i = (i + 1)
+            }
+            if (i >= n) {
+                bad = true
+                return 0.0
+            }
+            def name:string (trim (substring s st i))
+            i = (i + 1)
+            def a:[double] (this.args())
+            if bad {
+                return 0.0
+            }
+            def k:int (array_length a)
+            if (name == "calc") {
+                if (k != 1) {
+                    bad = true
+                    return 0.0
+                }
+                return (itemAt a 0)
+            }
+            if ((name == "min") || (name == "max")) {
+                if (k < 1) {
+                    bad = true
+                    return 0.0
+                }
+                def r:double (itemAt a 0)
+                def j:int 1
+                while (j < k) {
+                    def x:double (itemAt a j)
+                    if (name == "min") {
+                        if (x < r) {
+                            r = x
+                        }
+                    } {
+                        if (x > r) {
+                            r = x
+                        }
+                    }
+                    j = (j + 1)
+                }
+                return r
+            }
+            if (name == "clamp") {
+                if (k != 3) {
+                    bad = true
+                    return 0.0
+                }
+                def lo:double (itemAt a 0)
+                def mid:double (itemAt a 1)
+                def hi:double (itemAt a 2)
+                if (mid > hi) {
+                    mid = hi
+                }
+                if (mid < lo) {
+                    mid = lo
+                }
+                return mid
+            }
+            bad = true
+            return 0.0
+        }
+        ; a number with px, % or no unit
+        def st2:int i
+        while (i < n) {
+            def d:int (charAt s i)
+            if (((d >= 48) && (d <= 57)) || (d == 46)) {
+                i = (i + 1)
+            } {
+                if (((d == 101) || (d == 69)) && ((i + 1) < n)) {
+                    ; (an exponent, not the start of "em")
+                    def d2:int (charAt s (i + 1))
+                    if (((d2 >= 48) && (d2 <= 57)) || ((d2 == 45) || (d2 == 43))) {
+                        i = (i + 2)
+                    } {
+                        break
+                    }
+                } {
+                    break
+                }
+            }
+        }
+        if (i == st2) {
+            bad = true
+            return 0.0
+        }
+        def num@(optional):double (to_double (substring s st2 i))
+        if (null? num) {
+            bad = true
+            return 0.0
+        }
+        def v:double (unwrap num)
+        if ((i < n) && ((charAt s i) == 37)) {
+            i = (i + 1)
+            return ((base * v) / 100.0)
+        }
+        if (((i + 1) < n) && ((substring s i (i + 2)) == "px")) {
+            i = (i + 2)
+            return v
+        }
+        if ((i < n) && ((((charAt s i) >= 97) && ((charAt s i) <= 122)) || ((charAt s i) == 37))) {
+            bad = true
+            return 0.0
+        }
+        return v
     }
 }
