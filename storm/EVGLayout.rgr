@@ -5421,7 +5421,9 @@ class EVGLayout {
                         fs = 14.0
                     }
                     def contentW:double 0.0
-                    if wantMin {
+                    ; (text that does not wrap has no narrower line: its
+                    ; min-content width is the whole line, CSS Text 3, 3)
+                    if (wantMin && ((el.whiteSpace != "nowrap") && (el.whiteSpace != "pre"))) {
                         contentW = (textEngine.minLineWidthSpaced(textContent (el.effectiveFontFamily()) fs el.letterSpacing))
                     } {
                         contentW = (textEngine.maxLineWidthSpaced(textContent (el.effectiveFontFamily()) fs el.letterSpacing))
@@ -5929,6 +5931,9 @@ class EVGLayout {
             }
             if (fs <= 0.0) {
                 fs = 14.0
+            }
+            if ((el.whiteSpace == "nowrap") || (el.whiteSpace == "pre")) {
+                return ((textEngine.maxLineWidthSpaced(tc (el.effectiveFontFamily()) fs el.letterSpacing)) + (el.box.getHorizontalChrome()))
             }
             return ((textEngine.minLineWidthSpaced(tc (el.effectiveFontFamily()) fs el.letterSpacing)) + (el.box.getHorizontalChrome()))
         }
